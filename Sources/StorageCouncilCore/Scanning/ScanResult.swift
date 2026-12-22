@@ -45,7 +45,7 @@ public struct ScanResult: Sendable {
     /// Extra hard link names of files whose storage was already counted.
     public internal(set) var hardLinkDuplicatesSkipped = 0
     public internal(set) var symbolicLinksSkipped = 0
-    /// Directories on a different volume than the root, which are not entered.
+    /// Directories on a different device than the root, which are not entered.
     public internal(set) var mountPointsSkipped = 0
 
     init(root: URL) {

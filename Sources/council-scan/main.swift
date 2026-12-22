@@ -29,12 +29,23 @@ func reportVolumeCapacity() {
     }
 }
 
-func scanAndReport(_ root: URL) async {
+func scanAndReport(_ root: URL, parallelism: Int) async {
     let result: ScanResult
     let clock = ContinuousClock()
     let start = clock.now
+    // A progress line rewritten in place is only useful on a terminal; in a
+    // pipe or file it would leave carriage returns in the output.
+    let showProgress = isatty(STDERR_FILENO) == 1
     do {
-        result = try await DirectoryScanner(largestFileLimit: 10).scan(root)
+        let scanner = DirectoryScanner(largestFileLimit: 10, parallelism: parallelism)
+        result = try await scanner.scan(root) { progress in
+            guard showProgress else { return }
+            let line = "Scanning: \(progress.filesFound) files, \(formatted(progress.allocatedSizeFound)), \(progress.directoriesScanned) folders"
+            FileHandle.standardError.write(Data("\r\u{1B}[K\(line)".utf8))
+        }
+        if showProgress {
+            FileHandle.standardError.write(Data("\r\u{1B}[K".utf8))
+        }
     } catch {
         printError("Could not scan \(root.path): \(error.localizedDescription)")
         exit(1)
@@ -74,13 +85,24 @@ func scanAndReport(_ root: URL) async {
 
 print("council-scan \(CoreInfo.version)")
 
-let arguments = CommandLine.arguments.dropFirst()
+let usage = "usage: council-scan [--jobs N] [directory]"
+var arguments = Array(CommandLine.arguments.dropFirst())
+var parallelism = DirectoryScanner().parallelism
+if let flag = arguments.firstIndex(of: "--jobs") {
+    guard flag + 1 < arguments.count, let jobs = Int(arguments[flag + 1]), jobs > 0 else {
+        printError(usage)
+        exit(64)
+    }
+    parallelism = jobs
+    arguments.removeSubrange(flag...(flag + 1))
+}
+
 switch arguments.count {
 case 0:
     reportVolumeCapacity()
 case 1:
-    await scanAndReport(URL(fileURLWithPath: arguments.first!, isDirectory: true))
+    await scanAndReport(URL(fileURLWithPath: arguments[0], isDirectory: true), parallelism: parallelism)
 default:
-    printError("usage: council-scan [directory]")
+    printError(usage)
     exit(64)
 }

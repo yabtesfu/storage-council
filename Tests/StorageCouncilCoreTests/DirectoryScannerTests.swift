@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import StorageCouncilCore
 
@@ -130,6 +131,82 @@ import Testing
         }
     }
 
+    @Test(arguments: [1, 8])
+    func totalsDoNotDependOnParallelism(parallelism: Int) async throws {
+        let fixture = try TemporaryDirectory()
+        let expectedSize = try fixture.writeTree(directories: 40, subdirectories: 3, filesEach: 4)
+
+        let expectedFiles = 40 * 3 * 4
+        let expectedDirectories = 1 + 40 + 40 * 3
+
+        let result = try await DirectoryScanner(parallelism: parallelism).scan(fixture.url)
+
+        #expect(result.totalLogicalSize == expectedSize)
+        #expect(result.totalFileCount == expectedFiles)
+        #expect(result.directories.count == expectedDirectories)
+        for (index, node) in result.directories.enumerated() {
+            if let parent = node.parentIndex {
+                #expect(parent < index, "parent must precede child")
+            }
+        }
+    }
+
+    @Test func reportsProgressThatEndsWithTheFinalTotals() async throws {
+        let fixture = try TemporaryDirectory()
+        _ = try fixture.writeTree(directories: 10, subdirectories: 2, filesEach: 3)
+        let reports = Mutex<[ScanProgress]>([])
+
+        let result = try await DirectoryScanner(progressInterval: .zero).scan(fixture.url) { progress in
+            reports.withLock { $0.append(progress) }
+        }
+
+        let received = reports.withLock { $0 }
+        let last = try #require(received.last)
+        #expect(last.filesFound == result.totalFileCount)
+        #expect(last.allocatedSizeFound == result.totalAllocatedSize)
+        #expect(last.directoriesScanned == result.directories.count)
+        #expect(zip(received, received.dropFirst()).allSatisfy { $0.filesFound <= $1.filesFound })
+    }
+
+    @MainActor
+    @Test func deliversProgressOffTheMainThread() async throws {
+        let fixture = try TemporaryDirectory()
+        _ = try fixture.writeTree(directories: 5, subdirectories: 2, filesEach: 2)
+        let calledOnMainThread = Mutex<[Bool]>([])
+
+        _ = try await DirectoryScanner(progressInterval: .zero).scan(fixture.url) { _ in
+            let isMain = Thread.isMainThread
+            calledOnMainThread.withLock { $0.append(isMain) }
+        }
+
+        let calls = calledOnMainThread.withLock { $0 }
+        #expect(!calls.isEmpty)
+        #expect(!calls.contains(true))
+    }
+
+    @Test func stopsWhenCancelledDuringTheScan() async throws {
+        let fixture = try TemporaryDirectory()
+        _ = try fixture.writeTree(directories: 40, subdirectories: 3, filesEach: 1)
+        let root = fixture.url
+        let totalDirectories = 1 + 40 + 40 * 3
+        let reports = Mutex(0)
+
+        // The first progress report cancels the scanning task itself, so
+        // cancellation always lands while directories remain unlisted.
+        let task = Task {
+            try await DirectoryScanner(parallelism: 2, progressInterval: .zero).scan(root) { _ in
+                reports.withLock { $0 += 1 }
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+
+        await #expect(throws: CancellationError.self) {
+            try await task.value
+        }
+        let reportCount = reports.withLock { $0 }
+        #expect(reportCount < totalDirectories)
+    }
+
     @Test func leavesTheScannedTreeUnchanged() async throws {
         let fixture = try TemporaryDirectory()
         try fixture.write("a.bin", bytes: 10_000)
@@ -168,6 +245,22 @@ final class TemporaryDirectory {
         let file = url.appending(path: relativePath)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(repeating: 0x41, count: bytes).write(to: file)
+    }
+
+    /// Writes `directories` folders, each with `subdirectories` folders of
+    /// `filesEach` files whose sizes differ, and returns the total logical size.
+    func writeTree(directories: Int, subdirectories: Int, filesEach: Int) throws -> Int64 {
+        var total: Int64 = 0
+        for directory in 0..<directories {
+            for subdirectory in 0..<subdirectories {
+                for file in 0..<filesEach {
+                    let size = 1_000 + directory * 10 + subdirectory + file
+                    try write("d\(directory)/s\(subdirectory)/f\(file).bin", bytes: size)
+                    total += Int64(size)
+                }
+            }
+        }
+        return total
     }
 
     func makeSparseFile(_ relativePath: String, logicalSize: UInt64) throws {

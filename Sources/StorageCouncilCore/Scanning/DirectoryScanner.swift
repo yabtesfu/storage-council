@@ -7,18 +7,78 @@ public enum ScanError: Error, Equatable {
 /// Measures a directory tree without reading file contents or changing anything.
 ///
 /// - Symbolic links are counted and never followed, including inside the tree.
-/// - Directories on a different volume than the root are not entered.
-/// - A file with several hard links is counted once, in the first directory
-///   where it is found, the same rule `du` uses.
+/// - Directories on a different device than the root are not entered.
+/// - A file with several hard links is counted once. Its size is attributed to
+///   whichever of its directories is merged first, so folder totals for such
+///   files can differ between scans; the overall total does not.
 /// - Dataless (cloud placeholder) directories are not listed, because listing
 ///   them makes the File Provider download their contents.
 /// - Items that cannot be read are recorded in `ScanResult.issues` and the scan continues.
 public struct DirectoryScanner: Sendable {
     public var largestFileLimit: Int
+    /// Directories listed at the same time. File system calls block their
+    /// thread, so this also bounds how many cooperative threads a scan occupies.
+    public var parallelism: Int
+    /// Minimum time between progress reports. A final report is always sent.
+    public var progressInterval: Duration
 
-    public init(largestFileLimit: Int = 100) {
+    public init(largestFileLimit: Int = 100, parallelism: Int = 8, progressInterval: Duration = .milliseconds(100)) {
         precondition(largestFileLimit > 0, "largestFileLimit must be positive")
+        precondition(parallelism > 0, "parallelism must be positive")
         self.largestFileLimit = largestFileLimit
+        self.parallelism = parallelism
+        self.progressInterval = progressInterval
+    }
+
+    /// Scans `root`, following a symbolic link only if `root` itself is one.
+    ///
+    /// `@concurrent` keeps the traversal off the caller's actor, so a caller on
+    /// the main actor does not block the UI while it awaits the result. The
+    /// `progress` closure is called on the scan's own executor, never the main actor.
+    ///
+    /// - Throws: `CancellationError` if the task is cancelled,
+    ///   `ScanError.rootIsNotADirectory`, or the error for an unreadable root.
+    @concurrent
+    public func scan(_ root: URL, progress: (@Sendable (ScanProgress) -> Void)? = nil) async throws -> ScanResult {
+        try Task.checkCancellation()
+
+        var root = root.resolvingSymlinksInPath()
+        root.removeAllCachedResourceValues()
+        guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw ScanError.rootIsNotADirectory(root)
+        }
+        let rootDevice = try Self.status(of: root).st_dev
+
+        var accumulator = ScanAccumulator(root: root, largestFileLimit: largestFileLimit)
+        var pending = [WorkItem(url: root, index: 0)]
+        let clock = ContinuousClock()
+        var lastReport = clock.now
+        let largestFileLimit = largestFileLimit
+
+        try await withThrowingTaskGroup(of: DirectoryListing.self) { group in
+            var running = 0
+            while true {
+                try Task.checkCancellation()
+                while running < parallelism, let item = pending.popLast() {
+                    group.addTask {
+                        try Self.list(item, rootDevice: rootDevice, largestFileLimit: largestFileLimit)
+                    }
+                    running += 1
+                }
+                guard running > 0, let listing = try await group.next() else { break }
+                running -= 1
+
+                pending.append(contentsOf: accumulator.merge(listing))
+                if let progress, clock.now - lastReport >= progressInterval {
+                    progress(accumulator.progress(at: listing.url))
+                    lastReport = clock.now
+                }
+            }
+        }
+
+        let result = accumulator.finish()
+        progress?(accumulator.progress(at: root))
+        return result
     }
 
     private static let entryKeys: [URLResourceKey] = [
@@ -33,99 +93,181 @@ public struct DirectoryScanner: Sendable {
     private static let entryKeySet = Set(entryKeys)
     private static let cancellationCheckInterval = 1024
 
-    /// Scans `root`, following a symbolic link only if `root` itself is one.
-    ///
-    /// `@concurrent` keeps the traversal off the caller's actor, so a caller on
-    /// the main actor does not block the UI while it awaits the result.
-    ///
-    /// - Throws: `CancellationError` if the task is cancelled,
-    ///   `ScanError.rootIsNotADirectory`, or the Cocoa error for an unreadable root.
-    @concurrent
-    public func scan(_ root: URL) async throws -> ScanResult {
+    /// Lists one directory. Runs in a child task; touches no shared state.
+    private static func list(_ item: WorkItem, rootDevice: dev_t, largestFileLimit: Int) throws -> DirectoryListing {
         try Task.checkCancellation()
+        var listing = DirectoryListing(url: item.url, index: item.index)
 
-        var root = root.resolvingSymlinksInPath()
-        root.removeAllCachedResourceValues()
-        let rootValues = try root.resourceValues(forKeys: [.isDirectoryKey, .volumeIdentifierKey])
-        guard rootValues.isDirectory == true else {
-            throw ScanError.rootIsNotADirectory(root)
+        let entries: [URL]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(
+                at: item.url,
+                includingPropertiesForKeys: entryKeys,
+                options: []
+            )
+        } catch {
+            listing.issues.append(ScanIssue(url: item.url, kind: ScanIssue.Kind(error)))
+            return listing
         }
-        let rootVolume = rootValues.volumeIdentifier
 
-        var result = ScanResult(root: root)
-        var countedHardLinks = Set<UInt64>()
         var largestFiles = LargestFiles(limit: largestFileLimit)
-        // Depth first with an explicit stack: deep trees such as nested
-        // node_modules must not exhaust the small stacks of concurrency threads.
-        var pending: [(url: URL, index: Int)] = [(root, 0)]
+        for (offset, entry) in entries.enumerated() {
+            if offset % cancellationCheckInterval == 0 {
+                try Task.checkCancellation()
+            }
 
-        while let (directoryURL, directoryIndex) = pending.popLast() {
-            try Task.checkCancellation()
-
-            let entries: [URL]
+            let values: URLResourceValues
             do {
-                entries = try FileManager.default.contentsOfDirectory(
-                    at: directoryURL,
-                    includingPropertiesForKeys: Self.entryKeys,
-                    options: []
-                )
+                values = try entry.resourceValues(forKeys: entryKeySet)
             } catch {
-                result.issues.append(ScanIssue(url: directoryURL, kind: ScanIssue.Kind(error)))
+                listing.issues.append(ScanIssue(url: entry, kind: ScanIssue.Kind(error)))
                 continue
             }
 
-            for (offset, entry) in entries.enumerated() {
-                if offset % Self.cancellationCheckInterval == 0 {
-                    try Task.checkCancellation()
-                }
+            if values.isSymbolicLink == true {
+                listing.symbolicLinks += 1
+                continue
+            }
 
-                let values: URLResourceValues
+            if values.isDirectory == true {
+                let info: stat
                 do {
-                    values = try entry.resourceValues(forKeys: Self.entryKeySet)
+                    info = try status(of: entry)
                 } catch {
-                    result.issues.append(ScanIssue(url: entry, kind: ScanIssue.Kind(error)))
+                    listing.issues.append(ScanIssue(url: entry, kind: ScanIssue.Kind(error)))
                     continue
                 }
-
-                if values.isSymbolicLink == true {
-                    result.symbolicLinksSkipped += 1
-                    continue
+                if info.st_dev != rootDevice {
+                    listing.mountPoints += 1
+                } else if info.st_flags & UInt32(SF_DATALESS) != 0 {
+                    listing.issues.append(ScanIssue(url: entry, kind: .skippedDataless))
+                } else {
+                    listing.subdirectories.append(entry)
                 }
+                continue
+            }
 
-                if values.isDirectory == true {
-                    if let rootVolume, !Self.isOnVolume(entry, rootVolume) {
-                        result.mountPointsSkipped += 1
-                        continue
-                    }
-                    if Self.isDataless(entry) {
-                        result.issues.append(ScanIssue(url: entry, kind: .skippedDataless))
-                        continue
-                    }
-                    result.directories.append(DirectoryNode(name: entry.lastPathComponent, parentIndex: directoryIndex))
-                    pending.append((entry, result.directories.count - 1))
-                    continue
-                }
+            let logicalSize = Int64(values.fileSize ?? 0)
+            var allocatedSize = Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
+            // Foundation reports 0 for some transparently compressed files that
+            // stat shows occupying blocks (observed in /Applications on macOS
+            // 27.3). Asking stat only in that case keeps the extra system call
+            // off the common path.
+            if allocatedSize == 0, logicalSize > 0, let info = try? status(of: entry) {
+                allocatedSize = Int64(info.st_blocks) * 512
+            }
+            let file = FileEntry(url: entry, logicalSize: logicalSize, allocatedSize: allocatedSize)
+            // The inode number identifies a file uniquely only within one
+            // device; that holds because other devices are never entered.
+            if let linkCount = values.linkCount, linkCount > 1, let inode = values.fileIdentifier {
+                listing.hardLinkedFiles.append(HardLinkedFile(inode: inode, entry: file))
+                continue
+            }
+            listing.logicalSize += file.logicalSize
+            listing.allocatedSize += file.allocatedSize
+            listing.fileCount += 1
+            largestFiles.consider(file)
+        }
 
-                // The inode number identifies a file uniquely only within one
-                // volume; that holds because other volumes are never entered.
-                if let linkCount = values.linkCount, linkCount > 1, let inode = values.fileIdentifier {
-                    guard countedHardLinks.insert(inode).inserted else {
-                        result.hardLinkDuplicatesSkipped += 1
-                        continue
-                    }
-                }
+        // The global top N is always within the union of each directory's top N.
+        listing.largestFiles = largestFiles.sortedEntries()
+        return listing
+    }
 
-                let logicalSize = Int64(values.fileSize ?? 0)
-                let allocatedSize = Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
-                result.directories[directoryIndex].logicalSize += logicalSize
-                result.directories[directoryIndex].allocatedSize += allocatedSize
-                result.directories[directoryIndex].fileCount += 1
-                largestFiles.consider(FileEntry(url: entry, logicalSize: logicalSize, allocatedSize: allocatedSize))
+    /// `lstat` on the item itself, which TN3150 documents as the way to detect
+    /// `SF_DATALESS`. Its parent has already been listed, so no intermediate
+    /// dataless directory can be materialized by this call.
+    private static func status(of url: URL) throws -> stat {
+        var info = stat()
+        let returnCode = url.withUnsafeFileSystemRepresentation { path in
+            path.map { lstat($0, &info) } ?? -1
+        }
+        guard returnCode == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return info
+    }
+}
+
+private struct WorkItem: Sendable {
+    let url: URL
+    let index: Int
+}
+
+private struct HardLinkedFile: Sendable {
+    let inode: UInt64
+    let entry: FileEntry
+}
+
+/// What one child task found in one directory, before merging.
+private struct DirectoryListing: Sendable {
+    let url: URL
+    let index: Int
+    var logicalSize: Int64 = 0
+    var allocatedSize: Int64 = 0
+    var fileCount = 0
+    var largestFiles: [FileEntry] = []
+    var hardLinkedFiles: [HardLinkedFile] = []
+    var subdirectories: [URL] = []
+    var issues: [ScanIssue] = []
+    var symbolicLinks = 0
+    var mountPoints = 0
+}
+
+/// Owned by the coordinating task only, so it needs no synchronization.
+private struct ScanAccumulator {
+    private var result: ScanResult
+    private var countedHardLinks = Set<UInt64>()
+    private var largestFiles: LargestFiles
+    private var directoriesScanned = 0
+    private var filesFound = 0
+    private var allocatedSizeFound: Int64 = 0
+
+    init(root: URL, largestFileLimit: Int) {
+        result = ScanResult(root: root)
+        largestFiles = LargestFiles(limit: largestFileLimit)
+    }
+
+    /// Adds a listing's findings and returns its subdirectories as new work.
+    /// Subdirectory nodes are appended here, after their parent's node, which
+    /// keeps the parent-before-child order `finish()` relies on.
+    mutating func merge(_ listing: DirectoryListing) -> [WorkItem] {
+        directoriesScanned += 1
+        add(logical: listing.logicalSize, allocated: listing.allocatedSize, files: listing.fileCount, to: listing.index)
+        listing.largestFiles.forEach { largestFiles.consider($0) }
+
+        for linked in listing.hardLinkedFiles {
+            if countedHardLinks.insert(linked.inode).inserted {
+                add(logical: linked.entry.logicalSize, allocated: linked.entry.allocatedSize, files: 1, to: listing.index)
+                largestFiles.consider(linked.entry)
+            } else {
+                result.hardLinkDuplicatesSkipped += 1
             }
         }
 
-        // Every child has a higher index than its parent, so one pass in
-        // reverse order adds each subtree into its parent after it is complete.
+        result.issues.append(contentsOf: listing.issues)
+        result.symbolicLinksSkipped += listing.symbolicLinks
+        result.mountPointsSkipped += listing.mountPoints
+
+        return listing.subdirectories.map { subdirectory in
+            result.directories.append(DirectoryNode(name: subdirectory.lastPathComponent, parentIndex: listing.index))
+            return WorkItem(url: subdirectory, index: result.directories.count - 1)
+        }
+    }
+
+    func progress(at directory: URL) -> ScanProgress {
+        ScanProgress(
+            directoriesScanned: directoriesScanned,
+            filesFound: filesFound,
+            allocatedSizeFound: allocatedSizeFound,
+            issueCount: result.issues.count,
+            currentDirectory: directory
+        )
+    }
+
+    /// Every child has a higher index than its parent, so one pass in reverse
+    /// order adds each subtree into its parent after the subtree is complete.
+    mutating func finish() -> ScanResult {
         for index in result.directories.indices.reversed() {
             guard let parent = result.directories[index].parentIndex else { continue }
             let child = result.directories[index]
@@ -133,27 +275,16 @@ public struct DirectoryScanner: Sendable {
             result.directories[parent].allocatedSize += child.allocatedSize
             result.directories[parent].fileCount += child.fileCount
         }
-
         result.largestFiles = largestFiles.sortedEntries()
         return result
     }
 
-    private static func isOnVolume(_ url: URL, _ volume: any NSObjectProtocol) -> Bool {
-        guard let identifier = try? url.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier else {
-            return true
-        }
-        return identifier.isEqual(volume)
-    }
-
-    /// Uses `lstat` on the entry itself, which TN3150 documents as the way to
-    /// detect `SF_DATALESS`. Its parent has already been listed, so no
-    /// intermediate dataless directory can be materialized by this call.
-    private static func isDataless(_ url: URL) -> Bool {
-        var info = stat()
-        let status = url.withUnsafeFileSystemRepresentation { path in
-            path.map { lstat($0, &info) } ?? -1
-        }
-        return status == 0 && info.st_flags & UInt32(SF_DATALESS) != 0
+    private mutating func add(logical: Int64, allocated: Int64, files: Int, to index: Int) {
+        result.directories[index].logicalSize += logical
+        result.directories[index].allocatedSize += allocated
+        result.directories[index].fileCount += files
+        filesFound += files
+        allocatedSizeFound += allocated
     }
 }
 
