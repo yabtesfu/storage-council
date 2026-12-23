@@ -16,6 +16,14 @@ let package = Package(
             name: "StorageCouncilUI",
             targets: ["StorageCouncilUI"]
         ),
+        .library(
+            name: "StorageCouncilCleanup",
+            targets: ["StorageCouncilCleanup"]
+        ),
+        .library(
+            name: "StorageCouncilAlerts",
+            targets: ["StorageCouncilAlerts"]
+        ),
     ],
     targets: [
         .target(
@@ -31,6 +39,19 @@ let package = Package(
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
         ),
+        // Kept apart from StorageCouncilCore so the scanner has no removal API.
+        .target(
+            name: "StorageCouncilCleanup",
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
+        .target(
+            name: "StorageCouncilAlerts",
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
         .executableTarget(
             name: "council-scan",
             dependencies: ["StorageCouncilCore"],
@@ -41,6 +62,20 @@ let package = Package(
         .testTarget(
             name: "StorageCouncilUITests",
             dependencies: ["StorageCouncilUI", "StorageCouncilCore"],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
+        .testTarget(
+            name: "StorageCouncilCleanupTests",
+            dependencies: ["StorageCouncilCleanup"],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
+        .testTarget(
+            name: "StorageCouncilAlertsTests",
+            dependencies: ["StorageCouncilAlerts"],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],

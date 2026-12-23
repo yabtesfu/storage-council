@@ -5,4 +5,5 @@ xcuserdata/
 *.xcuserstate
 .DS_Store
 .omc/
-.serena/
+.vscode/
+.claude/settings.local.json
