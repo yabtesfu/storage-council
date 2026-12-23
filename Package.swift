@@ -24,6 +24,10 @@ let package = Package(
             name: "StorageCouncilAlerts",
             targets: ["StorageCouncilAlerts"]
         ),
+        .library(
+            name: "StorageCouncilAdvisor",
+            targets: ["StorageCouncilAdvisor"]
+        ),
     ],
     targets: [
         .target(
@@ -52,6 +56,12 @@ let package = Package(
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
         ),
+        .target(
+            name: "StorageCouncilAdvisor",
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
         .executableTarget(
             name: "council-scan",
             dependencies: ["StorageCouncilCore"],
@@ -76,6 +86,13 @@ let package = Package(
         .testTarget(
             name: "StorageCouncilAlertsTests",
             dependencies: ["StorageCouncilAlerts"],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
+        .testTarget(
+            name: "StorageCouncilAdvisorTests",
+            dependencies: ["StorageCouncilAdvisor"],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
