@@ -1,0 +1,282 @@
+import AppKit
+import StorageCouncilCore
+import SwiftUI
+
+public struct ContentView: View {
+    @Bindable var model: ScanModel
+
+    public init(model: ScanModel) {
+        self.model = model
+    }
+
+    public var body: some View {
+        NavigationSplitView {
+            Sidebar(model: model)
+                .navigationSplitViewColumnWidth(min: 240, ideal: 280)
+        } detail: {
+            Detail(model: model)
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if model.isScanning {
+                    Button("Stop", systemImage: "stop.fill") { model.cancelScan() }
+                        .help("Stop the scan. Nothing on disk changes either way.")
+                } else {
+                    Button(model.result == nil ? "Scan" : "Scan Again", systemImage: "arrow.clockwise") { model.startScan() }
+                        .help("Measure the files on this Mac. Scanning only reads file information.")
+                }
+            }
+        }
+        .task { model.refreshCapacity() }
+    }
+}
+
+private struct Sidebar: View {
+    @Bindable var model: ScanModel
+
+    var body: some View {
+        List(selection: $model.selectedCategory) {
+            Section {
+                CapacitySummary(capacity: model.capacity, error: model.capacityError)
+            }
+            if !model.categoryRows.isEmpty {
+                Section("By type") {
+                    ForEach(model.categoryRows) { row in
+                        CategoryRowView(row: row)
+                            .tag(row.category)
+                    }
+                }
+            }
+            let unmeasured = model.unmeasured
+            if unmeasured.unreadable > 0 || unmeasured.cloudOnly > 0 {
+                Section {
+                    if unmeasured.unreadable > 0 {
+                        Label("^[\(unmeasured.unreadable) item](inflect: true) could not be read", systemImage: "exclamationmark.triangle")
+                            .help("macOS did not allow these items to be read, they disappeared during the scan, or reading them failed. Their size is not included.")
+                    }
+                    if unmeasured.cloudOnly > 0 {
+                        Label("^[\(unmeasured.cloudOnly) iCloud folder](inflect: true) not measured", systemImage: "icloud")
+                            .help("These folders are kept in iCloud and not downloaded to this Mac. Listing them would download them, so the scan skips them.")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct CapacitySummary: View {
+    let capacity: VolumeCapacity?
+    let error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let capacity {
+                let available = capacity.availableForImportantUsage ?? capacity.available
+                let used = max(capacity.total - available, 0)
+                Text(capacity.volumeName)
+                    .font(.headline)
+                Gauge(value: Double(used), in: 0...Double(max(capacity.total, 1))) {
+                    EmptyView()
+                }
+                .gaugeStyle(.linearCapacity)
+                .tint(Double(available) / Double(max(capacity.total, 1)) < 0.1 ? .red : .accentColor)
+                Text("\(formatted(available)) available of \(formatted(capacity.total))")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if let error {
+                Text("Could not read disk capacity: \(error)")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+private struct CategoryRowView: View {
+    let row: CategoryRow
+
+    var body: some View {
+        HStack {
+            Label(row.category.title, systemImage: row.category.symbolName)
+            Spacer()
+            Text(formatted(row.size.allocatedSize))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct Detail: View {
+    @Bindable var model: ScanModel
+
+    /// Shown above an older result when the latest scan did not replace it.
+    private var staleResultNotice: String? {
+        switch model.phase {
+        case .cancelled: "The last scan was stopped. These results are from the scan before it."
+        case .failed(let message): "The last scan did not finish (\(message)). These results are from the scan before it."
+        default: nil
+        }
+    }
+
+    var body: some View {
+        switch model.phase {
+        case .scanning:
+            ScanningView(progress: model.progress)
+        case .failed(let message) where model.result == nil:
+            ContentUnavailableView("The scan did not finish", systemImage: "exclamationmark.triangle", description: Text(message))
+        default:
+            if let result = model.result {
+                VStack(spacing: 0) {
+                    if let notice = staleResultNotice {
+                        Label(notice, systemImage: "info.circle")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal)
+                            .padding(.top, 8)
+                    }
+                    if let category = model.selectedCategory {
+                        CategoryDetail(category: category, result: result, selection: $model.selectedItems)
+                    } else {
+                        ContentUnavailableView("Select a type", systemImage: "sidebar.left")
+                    }
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("Not scanned yet", systemImage: "internaldrive")
+                } description: {
+                    Text("Storage Council measures the files on this Mac and sorts them by type. Scanning only reads file information. It never changes or removes anything.")
+                } actions: {
+                    Button("Scan") { model.startScan() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+    }
+}
+
+private struct ScanningView: View {
+    let progress: ScanProgress?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            if let progress {
+                Text("\(progress.filesFound.formatted()) files, \(formatted(progress.allocatedSizeFound))")
+                    .monospacedDigit()
+                Text(progress.currentDirectory.path)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 480)
+            } else {
+                Text("Starting…")
+            }
+        }
+        .padding()
+    }
+}
+
+private struct CategoryDetail: View {
+    let category: FileCategory
+    let result: ScanResult
+    @Binding var selection: Set<URL>
+
+    private var rows: [ItemRow] {
+        (result.largestItems[category] ?? []).map(ItemRow.init)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(category.title).font(.title2.bold())
+                    Spacer()
+                    if let total = result.categories[category] {
+                        Text(formatted(total.allocatedSize)).font(.title2).monospacedDigit()
+                    }
+                }
+                // No fixedSize here: the split view measures this column at a
+                // very narrow width, and a fixed vertical size would turn the
+                // wrapped text into a window taller than the screen.
+                Text(category.explanation)
+                    .foregroundStyle(.secondary)
+            }
+            .padding()
+
+            Table(rows, selection: $selection) {
+                TableColumn("Name") { row in
+                    Label {
+                        Text(row.name)
+                    } icon: {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: row.item.url.path))
+                            .resizable()
+                            .frame(width: 16, height: 16)
+                    }
+                    .help(row.item.url.path)
+                }
+                TableColumn("Size") { row in
+                    Text(formatted(row.item.size.allocatedSize)).monospacedDigit()
+                }
+                .width(min: 70, ideal: 90, max: 120)
+                TableColumn("Location") { row in
+                    Text(row.location)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .contextMenu(forSelectionType: ItemRow.ID.self) { selection in
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting(Array(selection))
+                }
+                .disabled(selection.isEmpty)
+            } primaryAction: { selection in
+                NSWorkspace.shared.activateFileViewerSelecting(Array(selection))
+            }
+        }
+        .navigationTitle(category.title)
+    }
+}
+
+private struct ItemRow: Identifiable {
+    let item: CategoryItem
+
+    var id: URL { item.url }
+    var name: String { item.url.lastPathComponent }
+    var location: String {
+        (item.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+    }
+}
+
+func formatted(_ bytes: Int64) -> String {
+    bytes.formatted(.byteCount(style: .file))
+}
+
+extension FileCategory {
+    /// An SF Symbol for the sidebar.
+    var symbolName: String {
+        switch self {
+        case .apps: "app.badge"
+        case .videos: "film"
+        case .images: "photo"
+        case .audio: "music.note"
+        case .documents: "doc.text"
+        case .archives: "archivebox"
+        case .diskImages: "externaldrive"
+        case .developerFiles: "hammer"
+        case .aiModels: "cpu"
+        case .logs: "list.bullet.rectangle"
+        case .caches: "clock.arrow.circlepath"
+        case .appData: "folder.badge.gearshape"
+        case .systemFiles: "gearshape"
+        case .other: "questionmark.folder"
+        }
+    }
+}

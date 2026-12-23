@@ -12,6 +12,10 @@ let package = Package(
             name: "StorageCouncilCore",
             targets: ["StorageCouncilCore"]
         ),
+        .library(
+            name: "StorageCouncilUI",
+            targets: ["StorageCouncilUI"]
+        ),
     ],
     targets: [
         .target(
@@ -20,9 +24,23 @@ let package = Package(
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
         ),
+        .target(
+            name: "StorageCouncilUI",
+            dependencies: ["StorageCouncilCore"],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
         .executableTarget(
             name: "council-scan",
             dependencies: ["StorageCouncilCore"],
+            swiftSettings: [
+                .enableUpcomingFeature("ApproachableConcurrency"),
+            ],
+        ),
+        .testTarget(
+            name: "StorageCouncilUITests",
+            dependencies: ["StorageCouncilUI", "StorageCouncilCore"],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],

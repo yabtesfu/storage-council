@@ -1,0 +1,208 @@
+import Foundation
+import Testing
+@testable import StorageCouncilCore
+@testable import StorageCouncilUI
+
+@MainActor
+@Suite struct ScanModelTests {
+    @Test func finishesWithTheResultProgressAndASelection() async throws {
+        let fixture = try Fixture()
+        try fixture.write("cache/blob", bytes: 40_000)
+        try fixture.write("movie.mp4", bytes: 90_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, ["cache": .caches]))
+
+        await model.scan()
+
+        #expect(model.phase == .finished)
+        let result = try #require(model.result)
+        #expect(result.totalLogicalSize == 130_000)
+        #expect(model.progress?.filesFound == 2)
+        #expect(model.selectedCategory == .videos)
+        #expect(model.capacity != nil)
+    }
+
+    @Test func keepsTheSelectionWhenTheCategoryStillHasFiles() async throws {
+        let fixture = try Fixture()
+        try fixture.write("cache/blob", bytes: 40_000)
+        try fixture.write("movie.mp4", bytes: 90_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, ["cache": .caches]))
+
+        await model.scan()
+        model.selectedCategory = .caches
+        await model.scan()
+
+        #expect(model.selectedCategory == .caches)
+    }
+
+    @Test func keepsThePreviousResultWhenAScanIsCancelled() async throws {
+        let fixture = try Fixture()
+        try fixture.write("a.mp4", bytes: 10_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]))
+        await model.scan()
+        let previous = try #require(model.result)
+        // A result replaced by the cancelled scan would include this file.
+        try fixture.write("b.mp4", bytes: 50_000)
+
+        let second = Task { await model.scan() }
+        second.cancel()
+        await second.value
+
+        #expect(model.phase == .cancelled)
+        #expect(model.result?.totalLogicalSize == previous.totalLogicalSize)
+    }
+
+    @Test func startScanRunsOneScanAtATime() async throws {
+        let fixture = try Fixture()
+        try fixture.write("a.mp4", bytes: 10_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]))
+
+        model.startScan()
+        let first = try #require(model.scanTask)
+        model.startScan()
+
+        #expect(model.isScanning)
+        #expect(model.scanTask == first)
+        await first.value
+        #expect(model.phase == .finished)
+        #expect(model.result?.totalLogicalSize == 10_000)
+    }
+
+    @Test func cancelScanStopsAStartedScan() async throws {
+        let fixture = try Fixture()
+        try fixture.write("a.mp4", bytes: 10_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]))
+
+        model.startScan()
+        model.cancelScan()
+        await model.scanTask?.value
+
+        #expect(model.phase == .cancelled)
+        #expect(model.result == nil)
+    }
+
+    @Test func movesTheSelectionWhenItsCategoryIsGone() async throws {
+        let fixture = try Fixture()
+        try fixture.write("cache/blob", bytes: 40_000)
+        try fixture.write("movie.mp4", bytes: 90_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, ["cache": .caches]))
+        await model.scan()
+        model.selectedCategory = .caches
+
+        try fixture.remove("cache")
+        await model.scan()
+
+        #expect(model.selectedCategory == .videos)
+    }
+
+    @Test func dropsSelectedItemsThatARescanNoLongerLists() async throws {
+        let fixture = try Fixture()
+        try fixture.write("keep.mp4", bytes: 90_000)
+        try fixture.write("gone.mp4", bytes: 40_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]))
+        await model.scan()
+        let items = try #require(model.result?.largestItems[.videos]).map(\.url)
+        model.selectedItems = Set(items)
+        #expect(model.selectedItems.count == 2)
+
+        try fixture.remove("gone.mp4")
+        await model.scan()
+
+        #expect(model.selectedItems.map(\.lastPathComponent) == ["keep.mp4"])
+    }
+
+    @Test func clearsTheItemSelectionWhenTheCategoryChanges() {
+        let model = ScanModel()
+        model.selectedCategory = .videos
+        model.selectedItems = [URL(fileURLWithPath: "/tmp/a.mp4")]
+
+        model.selectedCategory = .videos
+        #expect(model.selectedItems.count == 1)
+        model.selectedCategory = .images
+        #expect(model.selectedItems.isEmpty)
+    }
+
+    @Test func separatesCloudPlaceholdersFromUnreadableItems() {
+        let url = URL(fileURLWithPath: "/tmp/x")
+        let counts = UnmeasuredCounts([
+            ScanIssue(url: url, kind: .notPermitted),
+            ScanIssue(url: url, kind: .skippedDataless),
+            ScanIssue(url: url, kind: .vanished),
+            ScanIssue(url: url, kind: .other(domain: "NSPOSIXErrorDomain", code: 5)),
+        ])
+
+        #expect(counts.unreadable == 3)
+        #expect(counts.cloudOnly == 1)
+    }
+
+    @Test func reportsAFailureForAMissingRoot() async throws {
+        let fixture = try Fixture()
+        let missing = fixture.url.appending(path: "missing", directoryHint: .isDirectory)
+        let model = ScanModel(root: missing, scanner: DirectoryScanner(folderLabels: [:]))
+
+        await model.scan()
+
+        guard case .failed = model.phase else {
+            Issue.record("Expected a failure, got \(model.phase)")
+            return
+        }
+        #expect(model.result == nil)
+    }
+
+    @Test func ordersRowsBySizeWithOtherLastAndNoEmptyRows() {
+        var result = ScanResult(root: URL(fileURLWithPath: "/"))
+        result.directories[0].allocatedSize = 1_000
+        result.categories[.other] = total(allocated: 600)
+        result.categories[.videos] = total(allocated: 300)
+        result.categories[.caches] = total(allocated: 100)
+        result.categories[.audio] = SizeTotal()
+
+        let rows = CategoryRow.rows(for: result)
+
+        #expect(rows.map(\.category) == [.videos, .caches, .other])
+        #expect(rows.map(\.share) == [0.3, 0.1, 0.6])
+    }
+
+    private func total(allocated: Int64) -> SizeTotal {
+        var total = SizeTotal()
+        total.add(logical: allocated, allocated: allocated)
+        return total
+    }
+
+    private func scanner(labelling fixture: Fixture, _ labels: [String: FileCategory]) -> DirectoryScanner {
+        DirectoryScanner(folderLabels: Dictionary(uniqueKeysWithValues: labels.map { path, category in
+            (fixture.url.appending(path: path, directoryHint: .isDirectory), category)
+        }))
+    }
+}
+
+/// A uniquely named directory under the system temporary directory, deleted on deinit.
+private final class Fixture {
+    let url: URL
+
+    init() throws {
+        url = FileManager.default.temporaryDirectory
+            .appending(path: "StorageCouncilTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        // Refuse to delete anything outside the temporary directory.
+        guard url.path.hasPrefix(FileManager.default.temporaryDirectory.path),
+              url.lastPathComponent.hasPrefix("StorageCouncilTests-")
+        else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Removes an item this fixture created. Paths stay inside `url`.
+    func remove(_ relativePath: String) throws {
+        let item = url.appending(path: relativePath).standardizedFileURL
+        guard item.path.hasPrefix(url.standardizedFileURL.path + "/") else { return }
+        try FileManager.default.removeItem(at: item)
+    }
+
+    func write(_ relativePath: String, bytes: Int) throws {
+        let file = url.appending(path: relativePath)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: bytes).write(to: file)
+    }
+}
