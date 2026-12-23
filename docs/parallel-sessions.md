@@ -1,15 +1,16 @@
 # Parallel sessions
 
-Three Claude Code sessions work on Storage Council at the same time, each in its own git worktree and branch. The rules in `.claude/CLAUDE.md` apply to all of them. This document lists the tracks, who owns which files, what counts as done, and how the work is merged.
+Four Claude Code sessions work on Storage Council at the same time, each in its own git worktree and branch. The rules in `.claude/CLAUDE.md` apply to all of them. This document lists the tracks, who owns which files, what counts as done, and how the work is merged.
 
 ## Folders and branches
 
 | Folder | Branch | Who works there |
 |---|---|---|
-| `~/Projects/Storage Council` | `master` | Nobody writes code here. The user merges here. |
+| `~/Projects/Storage Council` | `master` | No track code is written here. The user merges here, and frozen files change here only with the user's approval. |
 | `~/Projects/Storage Council-app` | `app` | Session 1, Track 1 |
 | `~/Projects/Storage Council-cleanup` | `cleanup` | Session 2, Track 2 |
 | `~/Projects/Storage Council-alerts` | `alerts` | Session 3, Track 3 |
+| `~/Projects/Storage Council-advisor` | `advisor` | Session 4, Track 4 |
 
 ## File ownership
 
@@ -18,10 +19,11 @@ Three Claude Code sessions work on Storage Council at the same time, each in its
 | 1 app | `App/` (the Xcode project and app sources, plus `project.yml` if XcodeGen is used), `Sources/StorageCouncilUI/`, `Tests/StorageCouncilUITests/`, `README.md`, Xcode entries in `.gitignore` |
 | 2 cleanup | `Sources/StorageCouncilCleanup/`, `Tests/StorageCouncilCleanupTests/` |
 | 3 alerts | `Sources/StorageCouncilAlerts/`, `Tests/StorageCouncilAlertsTests/` |
+| 4 advisor | `Sources/StorageCouncilAdvisor/`, `Tests/StorageCouncilAdvisorTests/` |
 
 Frozen during this round: `Package.swift`, `Sources/StorageCouncilCore/`, `Tests/StorageCouncilCoreTests/`, `.claude/CLAUDE.md` and `docs/`. All targets are already declared in `Package.swift`. A session that needs a change in a frozen file stops and tells the user.
 
-Some Core types cannot be built outside Core: `VolumeCapacity` has no public initializer, `SizeTotal` has internal setters and `FileCategory` is not `Codable`. The cleanup and alerts modules therefore define their own input and record types, and the app converts Core values into them later.
+Some Core types cannot be built outside Core: `VolumeCapacity` has no public initializer, `SizeTotal` has internal setters and `FileCategory` is not `Codable`. The cleanup, alerts and advisor modules therefore define their own input and record types, and the app converts Core values into them later.
 
 ## Track 1: app
 
@@ -76,6 +78,44 @@ Done when:
 * The store round trips, survives a missing or damaged file and never writes outside its folder. Tests use a temporary folder.
 * `swift test` passes.
 
+## Track 4: advisor engine
+
+The advisor explains, for an item the scan found, what it is, which app uses it, whether it can be downloaded or rebuilt later, and what removing it would cost. Decided by the user on 2026-12-23:
+
+* Built-in rules first, locally and without network. An AI provider is asked only when the user requests it.
+* Only metadata is sent: item name, folder path, size, type and dates. Never file contents.
+* Before every AI request the app shows exactly what will be sent (the rows, the instruction text and the model) and to which provider; nothing is sent until the user presses Send.
+* Private app data is never sent and is judged by built-in rules only. It is everything inside these folders, matched by resolved path components, plus the folders themselves:
+  * `~/Library/Mail`, `~/Library/Messages`, `~/Library/Safari`, `~/Library/Calendars` and `~/Library/Application Support/AddressBook`
+  * `~/Library/Keychains` and `/Library/Keychains`
+  * `~/Library/Containers` and `~/Library/Group Containers` (every app's private storage, including Notes and Reminders)
+  * `~/Library/Mobile Documents` and `~/Library/CloudStorage`
+  * any `.photoslibrary` bundle, wherever it is
+  * every home folder under `/Users` other than the current user's
+* Paths inside the current user's home folder are sent in the `~/` form, so the account name never leaves the Mac. The confirmation sheet shows that form, exactly as sent.
+* The verdict is the risk of removal: high (data that may exist nowhere else, or an app or the system breaks), medium (an app must rebuild or download it again, or a setting or session is lost), low impact (recreated automatically at little cost). Every verdict carries its reason, its source (a named built-in rule, or the provider and model with the date) and, for AI answers, a confidence. When a built-in rule and an AI answer disagree, the higher risk is shown, with a note that the sources disagree and both reasons. Nothing is ever called safe to delete.
+* Providers in this round: Anthropic Claude and OpenAI, both with an API key the user pastes once, stored in the macOS Keychain. Sign in with ChatGPT is added only after OpenAI's official documentation for third party apps is confirmed. Anthropic does not allow third party apps to offer Claude.ai login or to use Free, Pro, Max or Ultra plan credentials (https://code.claude.com/docs/en/legal-and-compliance, checked 2026-12-23), so Claude stays API key only.
+
+Scope: `StorageCouncilAdvisor`, with its own input type (path, folder or file, size, dates, category name), so it does not depend on Core. The category name is used locally and is not sent.
+
+Design rules:
+* Built-in rules are data plus small matchers by resolved path components, each with an identifier, the risk, the reason, whether the item is rebuildable or downloadable, and the owning app where known. Examples to cover: `~/Library/Caches/*`, Xcode `DerivedData`, Homebrew `Cellar` and its download cache, `~/.cargo/registry`, `~/.gradle/caches`, `~/.npm`, `~/.cache/uv`, `~/.rustup/toolchains`, Ollama models, `Docker.raw` (high: holds every container, image and volume), `MobileSync/Backup` (high), a `.git` folder (high: history may include unpushed work). The user sets the risk of every built-in rule: the session proposes a risk and a reason for each and asks before writing it.
+* Whether the owning app is running comes from an injected protocol; the app fills it from `NSWorkspace`.
+* Preparing a request and sending it are separate steps. Preparing returns the complete request: the rows, the instruction text, the provider and the model, plus the items excluded as private. Sending takes only a prepared request and transmits its serialization and nothing else.
+* Providers sit behind a protocol, with an Anthropic Messages API client and an OpenAI client. HTTP goes through an injected transport; production uses `URLSession`. Model identifiers come from configuration, checked against each provider's current documentation when the client is written. Answers are parsed into the verdict type; a malformed or incomplete answer is an error, never a guess. Risk is read only from the fixed values high, medium and low. The provider's reason is shown as its own words, labeled with its source. File names are untrusted input to the model, and the instruction text says so.
+* API keys go through an injected key store; production uses the Keychain. Keys never appear in logs, errors or test output.
+
+Done when:
+* Each built-in rule has a test that it matches its location and a test that a look alike elsewhere does not match.
+* Tests prove private paths never enter a prepared request, including other spellings of the same folder: different letter case, the `/System/Volumes/Data` form, `.` and `..` components, a trailing slash, a symbolic link to the folder or to an ancestor, and NFC and NFD Unicode forms. Further tests prove home paths are sent in the `~/` form and that the higher risk is shown when a rule and an AI answer disagree.
+* A fake transport records the body; a test proves the body equals the serialization of the prepared request and contains nothing else, and nothing read from inside files.
+* Each error case runs with a sentinel key, and a test proves the sentinel never appears in an error description or in recorded log output.
+* Tests cover a missing key, an HTTP error, being offline, a timeout and a malformed answer, each reported as an error.
+* No test opens a network connection or touches the real Keychain: `URLSession` and `SecItem` appear only in the production transport and key store files, and no test constructs those types.
+* `swift test` passes, and deliberately breaking the privacy filter or the payload check makes a test fail.
+
+The advisor screens belong to Track 1 once its current step is done: a risk column with glyph and label in the item table, an inspector with the full advice, the confirmation sheet showing exactly what will be sent, loading and error states, connection settings for the providers, and a per category summary of high, medium and low impact sizes. Before that work starts, the user runs `git merge --no-edit master` in the app folder to bring in this module, then tells the app session.
+
 ## Setting up the worktrees
 
 Run once, after the commit that added this document has been pushed:
@@ -86,15 +126,27 @@ git worktree add -b app "../Storage Council-app"
 git worktree add -b cleanup "../Storage Council-cleanup"
 git worktree add -b alerts "../Storage Council-alerts"
 git worktree list
-for folder in app cleanup alerts; do
+for folder in app cleanup alerts advisor; do
+  [ -d "../Storage Council-$folder" ] || continue
   mkdir -p "../Storage Council-$folder/.claude"
   cp .claude/CLAUDE.md "../Storage Council-$folder/.claude/CLAUDE.md"
 done
 ```
 
-`.claude/CLAUDE.md` is kept out of git on purpose (it is listed in `.git/info/exclude`, which is never pushed), so the loop copies it into each new folder. After changing the rules, run the loop again.
+`.claude/CLAUDE.md` is kept out of git on purpose (it is listed in `.git/info/exclude`, which is never pushed), so the loop copies it into each worktree that exists and skips the others. After changing the rules, run the loop again.
 
 Open each new folder in its own VS Code window (File > New Window, then File > Open Folder), start Claude Code there and paste the kickoff prompt for that track. Name the sessions with `/rename app`, `/rename cleanup` and `/rename alerts`.
+
+The advisor worktree was added later. Run this once, after the commit that added Track 4 has been pushed:
+
+```
+cd "/Users/yab_tesfu/Projects/Storage Council"
+git worktree add -b advisor "../Storage Council-advisor"
+mkdir -p "../Storage Council-advisor/.claude"
+cp .claude/CLAUDE.md "../Storage Council-advisor/.claude/CLAUDE.md"
+```
+
+Then start it with `.omc/start-session.sh advisor` or open the folder and paste the Track 4 prompt, and name it with `/rename advisor`.
 
 ## Kickoff prompts
 
@@ -106,6 +158,9 @@ Track 2:
 
 Track 3:
 > Read .claude/CLAUDE.md and docs/parallel-sessions.md. You are the alerts session: this folder, branch `alerts`, Track 3. Start by checking `git status --short --branch`. Build the logic and history store only, and ask me for the default thresholds and history retention.
+
+Track 4:
+> Read .claude/CLAUDE.md and docs/parallel-sessions.md. You are the advisor session: this folder, branch `advisor`, Track 4. Start by checking `git status --short --branch`. Build the advisor engine only, with no app screens, and ask me before any decision the guide leaves open.
 
 ## Daily workflow
 
@@ -139,7 +194,7 @@ Track 3:
 
 * At the start of a track: `/oh-my-claudecode:omc-plan` with the track name. It asks its questions and writes nothing until you approve.
 * Before each commit list, the session runs a separate reviewer. `/oh-my-claudecode:verify` is available as an extra check.
-* Do not use `autopilot` or `ralph` on the cleanup track. They continue without stopping for your decisions.
+* Do not use `autopilot` or `ralph` on the cleanup or advisor track. They continue without stopping for your decisions.
 
 ## Removing a worktree
 
