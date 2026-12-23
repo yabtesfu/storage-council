@@ -1,0 +1,257 @@
+import Foundation
+import Observation
+
+/// The advisor's state for the window: advice per item, the request waiting
+/// for confirmation, and the provider settings.
+///
+/// Nothing is sent except by `confirmSend(_:)`, which the confirmation
+/// sheet's Send button calls with the id of the request the sheet shows.
+@MainActor
+@Observable
+public final class AdvisorModel {
+    public enum SendState: Equatable {
+        case idle
+        case sending
+        case failed(String)
+    }
+
+    public enum KeyStatus: Equatable {
+        case unknown
+        case saved
+        case missing
+        case failed(String)
+    }
+
+    // Private so that `confirmSend` stays the only way anything is sent.
+    private let engine: any AdviceEngine
+    private let keyStore: any AdviceKeyStore
+    private let preferencesStore: any AdvicePreferencesStore
+
+    /// Advice by item URL. Built-in advice is worked out again for each
+    /// result. A provider's answer is kept across rescans, but is marked
+    /// outdated when the item no longer matches what was asked about.
+    public private(set) var advice: [URL: ItemAdvice] = [:]
+    /// Items in a request that is being sent.
+    public private(set) var asking: Set<URL> = []
+    /// The last failure for items whose request failed, until they are asked again.
+    public private(set) var failures: [URL: String] = [:]
+    /// Items whose answer just arrived, highlighted briefly.
+    public private(set) var justAnswered: Set<URL> = []
+    /// The request the confirmation sheet shows. Setting it to `nil`
+    /// dismisses the sheet.
+    public var pendingRequest: AdviceRequestPreview? {
+        didSet { if pendingRequest?.id != oldValue?.id { sendState = .idle } }
+    }
+    public private(set) var sendState: SendState = .idle
+    /// Why a request could not be prepared, shown as an alert.
+    public var prepareFailure: String?
+    public private(set) var keyStatus: [AdviceProviderID: KeyStatus] = [:]
+    public var preferences: AdvicePreferences {
+        didSet { if preferences != oldValue { preferencesStore.save(preferences) } }
+    }
+
+    /// Called after advice changes, so the table can show and sort the new risks.
+    var onAdviceChange: (() -> Void)?
+
+    private var builtInChecked: Set<URL> = []
+    /// The subjects behind `pendingRequest`, kept to compare with later scans.
+    private var pendingSubjects: [URL: AdviceSubject] = [:]
+    /// The send in flight, tagged so a late finish of an older one cannot clear it.
+    private var sending: (id: UUID, items: [URL], task: Task<Void, Never>)?
+    /// Requests the user stopped. Their outcome is dropped, not shown as a failure.
+    private var stopped: Set<UUID> = []
+    /// The latest highlight per item, so an older timer cannot end a newer one.
+    private var highlightTokens: [URL: UUID] = [:]
+    private let highlightDuration: Duration
+
+    public init(
+        engine: any AdviceEngine,
+        keyStore: any AdviceKeyStore,
+        preferencesStore: any AdvicePreferencesStore = UserDefaultsAdvicePreferences(),
+        highlightDuration: Duration = .seconds(2)
+    ) {
+        self.engine = engine
+        self.keyStore = keyStore
+        self.preferencesStore = preferencesStore
+        self.preferences = preferencesStore.load()
+        self.highlightDuration = highlightDuration
+    }
+
+    public var providers: [AdviceProvider] { engine.providers }
+
+    public var selectedProvider: AdviceProvider? {
+        providers.first { $0.id == preferences.provider } ?? providers.first
+    }
+
+    public func model(for provider: AdviceProvider) -> String {
+        let typed = preferences.models[provider.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return typed.isEmpty ? provider.defaultModel : typed
+    }
+
+    // MARK: Built-in rules
+
+    /// Applies the built-in rules to items not checked since the last
+    /// result, and marks an answer outdated when its item changed since it
+    /// was asked about. Returns whether any advice changed.
+    ///
+    /// The answer check runs every time, not once per result: it reads no
+    /// files, and a folder can be listed in several categories with a size
+    /// for each, so it can only compare when the category it was asked
+    /// about is listed.
+    @discardableResult
+    func checkBuiltIn(_ subjects: [AdviceSubject]) -> Bool {
+        var changed = false
+        for subject in subjects {
+            var updated = advice[subject.url] ?? ItemAdvice()
+            if builtInChecked.insert(subject.url).inserted {
+                updated.builtIn = engine.builtInAdvice(for: subject)
+            }
+            if let asked = updated.answeredSubject, asked.categoryName == subject.categoryName {
+                updated.answerOutdated = !asked.describesSameItem(as: subject)
+            }
+            if updated != advice[subject.url] ?? ItemAdvice() {
+                advice[subject.url] = updated
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /// A new scan result: rules are applied again, since an item at the same
+    /// path may now be a different kind of thing.
+    func resultReplaced() {
+        builtInChecked = []
+    }
+
+    // MARK: Asking a provider
+
+    /// Prepares a request for the items and shows it for confirmation.
+    /// Nothing is sent.
+    public func prepareRequest(for subjects: [AdviceSubject]) {
+        guard let provider = selectedProvider else {
+            prepareFailure = "No provider is available."
+            return
+        }
+        do {
+            pendingRequest = try engine.prepare(subjects, provider: provider.id, model: model(for: provider))
+            pendingSubjects = Dictionary(subjects.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+        } catch {
+            prepareFailure = error.message
+        }
+    }
+
+    /// Sends the request with this id, which must be the one the sheet
+    /// shows. Called only by the sheet's Send button.
+    public func confirmSend(_ requestID: UUID) {
+        guard let request = pendingRequest, request.id == requestID, !request.isEmpty, sendState != .sending else { return }
+        sendState = .sending
+        let items = Set(request.sentItems)
+        asking.formUnion(items)
+        for url in items { failures[url] = nil }
+        let subjects = pendingSubjects
+        let task = Task {
+            let outcome: Result<[URL: AdviceVerdict], AdviceFailure>
+            do throws(AdviceFailure) {
+                outcome = .success(try await engine.send(request))
+            } catch {
+                outcome = .failure(error)
+            }
+            finish(request, subjects: subjects, outcome)
+        }
+        sending = (request.id, request.sentItems, task)
+    }
+
+    /// Closes the sheet. A request that is being sent is cancelled, and
+    /// whatever it returns later is dropped.
+    public func cancelRequest() {
+        if let sending {
+            stopped.insert(sending.id)
+            sending.task.cancel()
+            self.sending = nil
+            // Stop means the app no longer waits, whenever the engine returns.
+            asking.subtract(sending.items)
+        }
+        pendingRequest = nil
+    }
+
+    private func finish(_ request: AdviceRequestPreview, subjects: [URL: AdviceSubject], _ outcome: Result<[URL: AdviceVerdict], AdviceFailure>) {
+        if sending?.id == request.id { sending = nil }
+        // A stopped request already left `asking`; its items may belong to a
+        // newer request by now.
+        guard stopped.remove(request.id) == nil else { return }
+        asking.subtract(request.sentItems)
+        switch outcome {
+        case .success(let answers):
+            var answered: Set<URL> = []
+            // Only items that were sent can have an answer; a sent item
+            // without one is reported, never left looking unasked.
+            for url in request.sentItems {
+                guard let verdict = answers[url] else {
+                    failures[url] = "No answer came back for this item. Ask again to retry."
+                    continue
+                }
+                var updated = advice[url] ?? ItemAdvice()
+                updated.answer = verdict
+                updated.answeredSubject = subjects[url]
+                updated.answerOutdated = false
+                advice[url] = updated
+                answered.insert(url)
+            }
+            if pendingRequest?.id == request.id { pendingRequest = nil }
+            highlight(answered)
+            onAdviceChange?()
+        case .failure(let failure):
+            for url in request.sentItems { failures[url] = failure.message }
+            if pendingRequest?.id == request.id { sendState = .failed(failure.message) }
+            if case .missingKey(let provider) = failure { keyStatus[provider] = .missing }
+        }
+    }
+
+    private func highlight(_ items: Set<URL>) {
+        let token = UUID()
+        for url in items { highlightTokens[url] = token }
+        justAnswered.formUnion(items)
+        let duration = highlightDuration
+        Task {
+            try? await Task.sleep(for: duration)
+            for url in items where highlightTokens[url] == token {
+                highlightTokens[url] = nil
+                justAnswered.remove(url)
+            }
+        }
+    }
+
+    // MARK: Keys
+
+    public func refreshKeyStatus() {
+        for provider in AdviceProviderID.allCases {
+            do {
+                keyStatus[provider] = try keyStore.hasKey(for: provider) ? .saved : .missing
+            } catch {
+                keyStatus[provider] = .failed(error.message)
+            }
+        }
+    }
+
+    /// Stores a pasted key and returns `nil`, or returns why it was not
+    /// saved; the status of a key saved earlier is unchanged then. The text
+    /// is not kept here.
+    public func saveKey(_ text: String, for provider: AdviceProviderID) -> String? {
+        do {
+            try keyStore.saveKey(text, for: provider)
+            keyStatus[provider] = .saved
+            return nil
+        } catch {
+            return error.message
+        }
+    }
+
+    public func deleteKey(for provider: AdviceProviderID) {
+        do {
+            try keyStore.deleteKey(for: provider)
+            keyStatus[provider] = .missing
+        } catch {
+            keyStatus[provider] = .failed(error.message)
+        }
+    }
+}

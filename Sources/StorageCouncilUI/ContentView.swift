@@ -4,6 +4,7 @@ import SwiftUI
 
 public struct ContentView: View {
     @Bindable var model: ScanModel
+    @State private var showsAdvice = true
 
     public init(model: ScanModel) {
         self.model = model
@@ -15,6 +16,11 @@ public struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
             Detail(model: model)
+                .inspector(isPresented: model.advisor == nil ? .constant(false) : $showsAdvice) {
+                    if let advisor = model.advisor {
+                        SelectionInspector(model: model, advisor: advisor)
+                    }
+                }
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -26,8 +32,56 @@ public struct ContentView: View {
                         .help("Measure the files on this Mac. Scanning only reads file information.")
                 }
             }
+            if model.advisor != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(showsAdvice ? "Hide Advice" : "Show Advice", systemImage: "sidebar.trailing") { showsAdvice.toggle() }
+                        .help("Show or hide what the selected items are and what removing them would cost.")
+                }
+            }
         }
-        .task { model.refreshCapacity() }
+        .modifier(AdvisorPresentation(advisor: model.advisor))
+        .task {
+            model.advisor?.refreshKeyStatus()
+            await model.refreshCapacity()
+        }
+    }
+}
+
+/// Reads the selection in its own body, so a selection change redraws the
+/// inspector and not the whole window.
+private struct SelectionInspector: View {
+    let model: ScanModel
+    let advisor: AdvisorModel
+
+    var body: some View {
+        AdviceInspector(
+            advisor: advisor,
+            rows: model.itemRows.filter { model.selectedItems.contains($0.id) },
+            categoryName: model.selectedCategory?.title ?? "")
+    }
+}
+
+/// The confirmation sheet and the alert for a request that could not be prepared.
+private struct AdvisorPresentation: ViewModifier {
+    let advisor: AdvisorModel?
+
+    func body(content: Content) -> some View {
+        if let advisor {
+            content
+                .sheet(item: Binding(get: { advisor.pendingRequest }, set: { if $0 == nil { advisor.cancelRequest() } })) { request in
+                    SendConfirmationSheet(advisor: advisor, request: request)
+                }
+                .alert(
+                    "The request was not prepared",
+                    isPresented: Binding(get: { advisor.prepareFailure != nil }, set: { if !$0 { advisor.prepareFailure = nil } })
+                ) {
+                    Button("OK") {}
+                } message: {
+                    Text(advisor.prepareFailure ?? "")
+                }
+        } else {
+            content
+        }
     }
 }
 
@@ -48,21 +102,86 @@ private struct Sidebar: View {
                 }
             }
             let unmeasured = model.unmeasured
-            if unmeasured.unreadable > 0 || unmeasured.cloudOnly > 0 {
+            if !unmeasured.isEmpty {
                 Section {
+                    if unmeasured.protectedByMacOS > 0 {
+                        ProtectedItemsRow(count: unmeasured.protectedByMacOS)
+                    }
                     if unmeasured.unreadable > 0 {
                         Label("^[\(unmeasured.unreadable) item](inflect: true) could not be read", systemImage: "exclamationmark.triangle")
-                            .help("macOS did not allow these items to be read, they disappeared during the scan, or reading them failed. Their size is not included.")
+                            .unmeasuredStyle()
+                            .help("File permissions did not allow these items to be read, they disappeared during the scan, or reading them failed. Their size is not included.")
                     }
                     if unmeasured.cloudOnly > 0 {
                         Label("^[\(unmeasured.cloudOnly) iCloud folder](inflect: true) not measured", systemImage: "icloud")
+                            .unmeasuredStyle()
                             .help("These folders are kept in iCloud and not downloaded to this Mac. Listing them would download them, so the scan skips them.")
                     }
                 }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// Explains Full Disk Access after a scan in which macOS refused to read
+/// items. It appears only then because the app cannot tell whether it has
+/// Full Disk Access without reading a protected file.
+private struct ProtectedItemsRow: View {
+    let count: Int
+    @State private var showsExplanation = false
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("^[\(count) item](inflect: true) protected by macOS")
+                    .unmeasuredStyle()
+                Button("About Full Disk Access…") { showsExplanation = true }
+                    .buttonStyle(.link)
+                    .font(.footnote)
+                    .popover(isPresented: $showsExplanation, arrowEdge: .trailing) {
+                        explanation
+                    }
+            }
+        } icon: {
+            Image(systemName: "lock")
+                .unmeasuredStyle()
+        }
+        .help("macOS privacy settings or System Integrity Protection did not allow these items to be read. Their size is not included.")
+    }
+
+    private var explanation: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Full Disk Access")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            // Avoids pronouns that would have to agree with the count.
+            Text("macOS did not allow Storage Council to read ^[\(count) item](inflect: true). Sizes of protected items are not included in the totals.")
+            Text("Full Disk Access lets Storage Council read items kept private by macOS privacy settings. Items protected by System Integrity Protection stay unreadable either way.")
+            Text("To turn on Full Disk Access, open Privacy & Security, choose Full Disk Access and turn on Storage Council. If it is not listed, add it with the + button. If macOS asks, quit and reopen Storage Council. Then scan again. Storage Council never changes this setting itself.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Open Privacy & Security") {
+                    openURL(FullDiskAccess.settingsURL)
+                    showsExplanation = false
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .font(.callout)
+        .padding()
+        .frame(width: 340)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private extension View {
+    /// The quiet style of the lines about items a scan could not measure.
+    /// Applied per line, not to the section, so the Full Disk Access link
+    /// and its popover keep their own colors.
+    func unmeasuredStyle() -> some View {
+        font(.footnote).foregroundStyle(.secondary)
     }
 }
 
@@ -82,6 +201,8 @@ private struct CapacitySummary: View {
                 }
                 .gaugeStyle(.linearCapacity)
                 .tint(Double(available) / Double(max(capacity.total, 1)) < 0.1 ? .red : .accentColor)
+                .accessibilityLabel("Disk space used")
+                .accessibilityValue("\(formatted(used)) of \(formatted(capacity.total))")
                 Text("\(formatted(available)) available of \(formatted(capacity.total))")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -90,7 +211,9 @@ private struct CapacitySummary: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
-                ProgressView().controlSize(.small)
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Reading disk capacity")
             }
         }
         .padding(.vertical, 4)
@@ -108,6 +231,7 @@ private struct CategoryRowView: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -141,7 +265,8 @@ private struct Detail: View {
                             .padding(.top, 8)
                     }
                     if let category = model.selectedCategory {
-                        CategoryDetail(category: category, result: result, selection: $model.selectedItems)
+                        CategoryDetail(category: category, result: result, rows: model.itemRows, selection: $model.selectedItems, sortOrder: $model.itemSortOrder,
+                                       advisor: model.advisor, riskSummary: model.riskSummary)
                     } else {
                         ContentUnavailableView("Select a type", systemImage: "sidebar.left")
                     }
@@ -160,12 +285,13 @@ private struct Detail: View {
     }
 }
 
-private struct ScanningView: View {
+struct ScanningView: View {
     let progress: ScanProgress?
 
     var body: some View {
         VStack(spacing: 12) {
             ProgressView()
+                .accessibilityLabel("Scanning")
             if let progress {
                 Text("\(progress.filesFound.formatted()) files, \(formatted(progress.allocatedSizeFound))")
                     .monospacedDigit()
@@ -183,20 +309,23 @@ private struct ScanningView: View {
     }
 }
 
-private struct CategoryDetail: View {
+struct CategoryDetail: View {
     let category: FileCategory
     let result: ScanResult
+    let rows: [ItemRow]
     @Binding var selection: Set<URL>
-
-    private var rows: [ItemRow] {
-        (result.largestItems[category] ?? []).map(ItemRow.init)
-    }
+    @Binding var sortOrder: [KeyPathComparator<ItemRow>]
+    /// `nil` hides the risk column and the summary.
+    var advisor: AdvisorModel? = nil
+    var riskSummary = RiskSummary()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(category.title).font(.title2.bold())
+                    Text(category.title)
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     if let total = result.categories[category] {
                         Text(formatted(total.allocatedSize)).font(.title2).monospacedDigit()
@@ -207,25 +336,37 @@ private struct CategoryDetail: View {
                 // wrapped text into a window taller than the screen.
                 Text(category.explanation)
                     .foregroundStyle(.secondary)
+                if advisor != nil, riskSummary.hasJudgedItems {
+                    RiskSummaryBar(summary: riskSummary)
+                        .padding(.top, 6)
+                        .help("Sizes of the items listed below, by the risk of removing them. No group is safe to remove as a whole.")
+                }
             }
             .padding()
 
-            Table(rows, selection: $selection) {
-                TableColumn("Name") { row in
+            Table(rows, selection: $selection, sortOrder: $sortOrder) {
+                TableColumn("Name", value: \.name) { row in
                     Label {
                         Text(row.name)
                     } icon: {
                         Image(nsImage: NSWorkspace.shared.icon(forFile: row.item.url.path))
                             .resizable()
                             .frame(width: 16, height: 16)
+                            .accessibilityHidden(true)
                     }
                     .help(row.item.url.path)
                 }
-                TableColumn("Size") { row in
-                    Text(formatted(row.item.size.allocatedSize)).monospacedDigit()
+                if let advisor {
+                    TableColumn("Risk if Removed", value: \.riskRank) { row in
+                        RiskBadge(risk: row.risk, highlighted: advisor.justAnswered.contains(row.id))
+                    }
+                    .width(min: 96, ideal: 116, max: 150)
+                }
+                TableColumn("Size", value: \.size) { row in
+                    Text(formatted(row.size)).monospacedDigit()
                 }
                 .width(min: 70, ideal: 90, max: 120)
-                TableColumn("Location") { row in
+                TableColumn("Location", value: \.location) { row in
                     Text(row.location)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -242,16 +383,6 @@ private struct CategoryDetail: View {
             }
         }
         .navigationTitle(category.title)
-    }
-}
-
-private struct ItemRow: Identifiable {
-    let item: CategoryItem
-
-    var id: URL { item.url }
-    var name: String { item.url.lastPathComponent }
-    var location: String {
-        (item.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
     }
 }
 

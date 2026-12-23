@@ -23,23 +23,49 @@ public final class ScanModel {
     public private(set) var capacity: VolumeCapacity?
     public private(set) var capacityError: String?
     public var selectedCategory: FileCategory? {
-        didSet { if selectedCategory != oldValue { selectedItems = [] } }
+        didSet {
+            guard selectedCategory != oldValue else { return }
+            selectedItems = []
+            listItems()
+        }
     }
     /// Rows selected in the detail table, by URL. Cleared when the category changes.
     public var selectedItems: Set<URL> = []
+    /// The detail table's sort order, kept across categories and rescans. It
+    /// reorders the listed items only, which are always the largest ones.
+    var itemSortOrder = [KeyPathComparator(\ItemRow.size, order: .reverse)] {
+        didSet { if itemSortOrder != oldValue { itemRows = ItemRow.sorted(listedRows, by: itemSortOrder) } }
+    }
+    /// The selected category's listed items in table order. Sorted when the
+    /// category, the order or the result changes, not each time the table
+    /// redraws, which happens on every selection change.
+    private(set) var itemRows: [ItemRow] = []
+    /// The same rows in the scanner's order, built once per category and
+    /// result so that a new sort order only sorts.
+    private var listedRows: [ItemRow] = []
+    /// Sizes of the listed rows by the risk the advisor shows.
+    private(set) var riskSummary = RiskSummary()
+    /// `nil` until the advisor is connected; the table then has no risk column.
+    public let advisor: AdvisorModel?
 
     public let root: URL
     private let scanner: DirectoryScanner
     private(set) var scanTask: Task<Void, Never>?
+    /// Counts capacity reads, so that a slower, older read cannot overwrite
+    /// a newer one.
+    private var capacityReads = 0
 
     /// The default root is the Data volume, which holds every user file. A
     /// scan of `/` would reach the same files through firmlinks.
     public init(
         root: URL = URL(fileURLWithPath: "/System/Volumes/Data", isDirectory: true),
-        scanner: DirectoryScanner = DirectoryScanner()
+        scanner: DirectoryScanner = DirectoryScanner(),
+        advisor: AdvisorModel? = nil
     ) {
         self.root = root
         self.scanner = scanner
+        self.advisor = advisor
+        advisor?.onAdviceChange = { [weak self] in self?.listItems() }
     }
 
     public var isScanning: Bool { phase == .scanning }
@@ -50,19 +76,36 @@ public final class ScanModel {
         result.map(CategoryRow.rows(for:)) ?? []
     }
 
-    /// Unmeasured items of the last result, split by whether the scanner
-    /// skipped them on purpose.
+    /// Unmeasured items of the last result, grouped by what the user can do
+    /// about them.
     public var unmeasured: UnmeasuredCounts {
         UnmeasuredCounts(result?.issues ?? [])
     }
 
-    public func refreshCapacity() {
+    public func refreshCapacity() async {
+        capacityReads += 1
+        let read = capacityReads
+        let outcome: Result<VolumeCapacity, any Error>
         do {
-            capacity = try VolumeCapacity.read(containing: root)
-            capacityError = nil
+            outcome = .success(try await Self.readCapacity(containing: root))
         } catch {
+            outcome = .failure(error)
+        }
+        guard read == capacityReads else { return }
+        switch outcome {
+        case .success(let value):
+            capacity = value
+            capacityError = nil
+        case .failure(let error):
             capacityError = error.localizedDescription
         }
+    }
+
+    /// Runs off the main actor: the space available for important use comes
+    /// from a system service, and the call waits for its answer.
+    @concurrent
+    private nonisolated static func readCapacity(containing url: URL) async throws -> VolumeCapacity {
+        try VolumeCapacity.read(containing: url)
     }
 
     /// Starts a scan unless one is running.
@@ -83,7 +126,9 @@ public final class ScanModel {
     func scan() async {
         phase = .scanning
         progress = nil
-        refreshCapacity()
+        // Not awaited, so the scan starts without waiting for the capacity
+        // service. The read counter discards it if the closing read wins.
+        Task { await refreshCapacity() }
 
         // Progress arrives on the scanner's executor. Only the newest report
         // matters, so older ones are dropped while the main actor is busy.
@@ -107,7 +152,8 @@ public final class ScanModel {
 
         switch outcome {
         case .success(let scanned):
-            result = scanned
+            replaceResult(with: scanned)
+            let previousCategory = selectedCategory
             // Keep the selection across scans while that category still has files.
             if selectedCategory.flatMap({ scanned.categories[$0] }) == nil {
                 selectedCategory = CategoryRow.rows(for: scanned).first?.category
@@ -116,27 +162,176 @@ public final class ScanModel {
             // Finder never receives a path that is gone.
             let listed = Set((selectedCategory.flatMap { scanned.largestItems[$0] } ?? []).map(\.url))
             selectedItems.formIntersection(listed)
+            // A changed category was already listed by its didSet.
+            if selectedCategory == previousCategory { listItems() }
             phase = .finished
         case .failure(is CancellationError):
             phase = .cancelled
         case .failure(let error):
             phase = .failed(error.localizedDescription)
         }
-        refreshCapacity()
+        await refreshCapacity()
+    }
+
+    /// Frees the previous result off the main actor. Its directory tree can
+    /// hold hundreds of thousands of nodes, and freeing them here blocked the
+    /// window at the end of a scan. If the task finishes before this function
+    /// returns, the main actor frees the result as before.
+    private func replaceResult(with scanned: ScanResult) {
+        let previous = result
+        result = scanned
+        advisor?.resultReplaced()
+        Task.detached(priority: .utility) { withExtendedLifetime(previous) {} }
+    }
+
+    private func listItems() {
+        let items = selectedCategory.flatMap { result?.largestItems[$0] } ?? []
+        if let advisor, let category = selectedCategory {
+            advisor.checkBuiltIn(items.map { ItemRow.subject(for: $0, categoryName: category.title) })
+        }
+        listedRows = items.map { ItemRow($0, risk: advisor?.advice[$0.url]?.shown?.risk) }
+        itemRows = ItemRow.sorted(listedRows, by: itemSortOrder)
+        var summary = RiskSummary()
+        for row in listedRows {
+            if let risk = row.risk {
+                summary.bytes[risk, default: 0] += row.size
+            } else {
+                summary.notJudged += row.size
+            }
+        }
+        riskSummary = summary
     }
 }
 
 /// Items a scan could not measure, grouped by what the user can do about them.
 public struct UnmeasuredCounts: Equatable, Sendable {
-    /// Items macOS refused to read, that vanished, or that failed to read.
+    /// Items macOS refused to read (`EPERM`): privacy settings, which Full
+    /// Disk Access lifts, or System Integrity Protection, which Full Disk
+    /// Access does not lift. The error does not say which.
+    public var protectedByMacOS = 0
+    /// Items denied by Unix permissions, that vanished, or that failed to read.
     public var unreadable = 0
     /// Cloud placeholder folders, skipped because listing them would download them.
     public var cloudOnly = 0
 
+    init(protectedByMacOS: Int, unreadable: Int, cloudOnly: Int) {
+        self.protectedByMacOS = protectedByMacOS
+        self.unreadable = unreadable
+        self.cloudOnly = cloudOnly
+    }
+
     public init(_ issues: [ScanIssue]) {
         for issue in issues {
-            if issue.kind == .skippedDataless { cloudOnly += 1 } else { unreadable += 1 }
+            switch issue.kind {
+            case .notPermitted: protectedByMacOS += 1
+            case .skippedDataless: cloudOnly += 1
+            case .accessDenied, .vanished, .other: unreadable += 1
+            }
         }
+    }
+
+    public var isEmpty: Bool {
+        protectedByMacOS == 0 && unreadable == 0 && cloudOnly == 0
+    }
+}
+
+public enum FullDiskAccess {
+    /// The Full Disk Access list in System Settings > Privacy & Security.
+    /// Opening it changes nothing; the user turns access on there. Apple
+    /// documents no URL for this pane: the string relies on the legacy pane ID
+    /// and the `Privacy_AllFiles` anchor, which System Settings declares in
+    /// SecurityPrivacyExtension.appex (verified on macOS 27.3). Check them
+    /// there after an OS update.
+    public static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
+}
+
+/// One line of the detail table. The sort keys are stored, not computed,
+/// because a sort reads them many times per row.
+struct ItemRow: Identifiable {
+    let item: CategoryItem
+    let name: String
+    /// The parent folder, with the home folder written as `~`.
+    let location: String
+    let size: Int64
+    /// The risk the advisor shows, if any.
+    let risk: AdviceRisk?
+    /// 0 for high, then medium, low impact, and rows without a verdict last,
+    /// so the column's first click, which sorts ascending, puts high first.
+    let riskRank: Int
+    // Bridged once here: comparing Swift strings with
+    // `localizedStandardCompare` bridges both sides on every comparison,
+    // which made a sort of 100,000 names about seven times slower.
+    private let nameKey: NSString
+    private let locationKey: NSString
+
+    var id: URL { item.url }
+
+    init(_ item: CategoryItem) {
+        self.init(item, risk: nil)
+    }
+
+    init(_ item: CategoryItem, risk: AdviceRisk?) {
+        self.item = item
+        name = item.url.lastPathComponent
+        location = (item.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+        size = item.size.allocatedSize
+        self.risk = risk
+        riskRank = risk.map { AdviceRisk.high.rawValue - $0.rawValue } ?? AdviceRisk.allCases.count
+        nameKey = NSString(string: name)
+        locationKey = NSString(string: location)
+    }
+
+    static func sorted(_ rows: [ItemRow], by order: [KeyPathComparator<ItemRow>]) -> [ItemRow] {
+        let comparisons = order.map(comparison(for:))
+        // Sorts positions, then gathers the rows once: moving whole rows,
+        // each with several references, during the sort cost more than
+        // sorting integer positions.
+        let positions = rows.indices.sorted { lhs, rhs in
+            for compare in comparisons {
+                let result = compare(rows[lhs], rows[rhs])
+                if result != .orderedSame { return result == .orderedAscending }
+            }
+            return false
+        }
+        return positions.map { rows[$0] }
+    }
+
+    private static func comparison(for comparator: KeyPathComparator<ItemRow>) -> (ItemRow, ItemRow) -> ComparisonResult {
+        guard let forward = directComparison(for: comparator) else { return comparator.compare }
+        return comparator.order == .forward ? forward : { forward($1, $0) }
+    }
+
+    /// The forward comparison for one of the table's own comparators, or
+    /// `nil` for any other, which then sorts with its own `compare`.
+    /// `KeyPathComparator.compare` reads values through type-erased key
+    /// paths and comparators, and even matching its key path on each
+    /// comparison is slow: either made a sort of 100,000 rows take seconds,
+    /// so the choice is made once per sort. The references match what
+    /// `TableColumn(_:value:)` creates: names and folders with
+    /// `String.StandardComparator.localizedStandard`, which sorts as Finder
+    /// does. A bare `.localizedStandard` in this position resolves to
+    /// `String.Comparator` instead, a different type that never compares
+    /// equal. The inner comparator is not public, so equality with a
+    /// reference comparator is what identifies it.
+    static func directComparison(for comparator: KeyPathComparator<ItemRow>) -> ((ItemRow, ItemRow) -> ComparisonResult)? {
+        let order = comparator.order
+        if comparator == KeyPathComparator(\ItemRow.size, order: order) {
+            return { $0.size < $1.size ? .orderedAscending : $0.size > $1.size ? .orderedDescending : .orderedSame }
+        }
+        if comparator == KeyPathComparator(\ItemRow.riskRank, order: order) {
+            return { $0.riskRank < $1.riskRank ? .orderedAscending : $0.riskRank > $1.riskRank ? .orderedDescending : .orderedSame }
+        }
+        if comparator == KeyPathComparator(\ItemRow.name, comparator: String.StandardComparator.localizedStandard, order: order) {
+            return { $0.nameKey.localizedStandardCompare($1.nameKey as String) }
+        }
+        if comparator == KeyPathComparator(\ItemRow.location, comparator: String.StandardComparator.localizedStandard, order: order) {
+            return { $0.locationKey.localizedStandardCompare($1.locationKey as String) }
+        }
+        return nil
+    }
+
+    static func subject(for item: CategoryItem, categoryName: String) -> AdviceSubject {
+        AdviceSubject(url: item.url, isFolder: item.kind == .folder, sizeBytes: item.size.allocatedSize, categoryName: categoryName)
     }
 }
 

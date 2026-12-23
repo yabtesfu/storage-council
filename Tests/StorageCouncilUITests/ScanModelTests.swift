@@ -110,6 +110,119 @@ import Testing
         #expect(model.selectedItems.map(\.lastPathComponent) == ["keep.mp4"])
     }
 
+    @Test func listsTheSelectedCategoryInTheTableOrder() async throws {
+        let fixture = try Fixture()
+        try fixture.write("b.mp4", bytes: 30_000)
+        try fixture.write("a.mp4", bytes: 10_000)
+        try fixture.write("c.mp4", bytes: 20_000)
+        try fixture.write("photo.jpg", bytes: 5_000)
+        try fixture.write("art.png", bytes: 3_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]))
+
+        await model.scan()
+        #expect(model.selectedCategory == .videos)
+        #expect(model.itemRows.map(\.name) == ["b.mp4", "c.mp4", "a.mp4"])
+
+        model.itemSortOrder = [KeyPathComparator(\ItemRow.name, comparator: String.StandardComparator.localizedStandard)]
+        #expect(model.itemRows.map(\.name) == ["a.mp4", "b.mp4", "c.mp4"])
+
+        // The new category's rows follow the order kept from the last one.
+        model.selectedCategory = .images
+        #expect(model.itemRows.map(\.name) == ["art.png", "photo.jpg"])
+    }
+
+    @Test func aRescanListsItemsInTheChosenOrder() async throws {
+        let fixture = try Fixture()
+        try fixture.write("b.mp4", bytes: 30_000)
+        try fixture.write("a.mp4", bytes: 10_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]))
+        await model.scan()
+        model.itemSortOrder = [KeyPathComparator(\ItemRow.name, comparator: String.StandardComparator.localizedStandard)]
+
+        try fixture.write("c.mp4", bytes: 50_000)
+        await model.scan()
+
+        #expect(model.itemRows.map(\.name) == ["a.mp4", "b.mp4", "c.mp4"])
+    }
+
+    @Test func showsBuiltInRisksAndSumsThemPerCategory() async throws {
+        let fixture = try Fixture()
+        try fixture.write("keep.mp4", bytes: 30_000)
+        try fixture.write("cache.mp4", bytes: 20_000)
+        try fixture.write("other.mp4", bytes: 10_000)
+        let advisor = AdvisorModel(engine: FakeAdviceEngine(rules: ["keep.mp4": .high, "cache.mp4": .low]),
+                                   keyStore: FakeKeyStore(), preferencesStore: InMemoryPreferences())
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]), advisor: advisor)
+
+        await model.scan()
+
+        #expect(model.itemRows.map(\.risk) == [.high, .low, nil])
+        let summary = model.riskSummary
+        #expect(summary.bytes[.high, default: 0] > 0)
+        #expect(summary.bytes[.low, default: 0] > 0)
+        #expect(summary.bytes[.medium] == nil)
+        #expect(summary.notJudged > 0)
+        #expect(summary.total == model.itemRows.map(\.size).reduce(0, +))
+
+        // The first click sorts ascending, which puts the highest risk first.
+        model.itemSortOrder = [KeyPathComparator(\ItemRow.riskRank)]
+        #expect(model.itemRows.map(\.name) == ["keep.mp4", "cache.mp4", "other.mp4"])
+        model.itemSortOrder = [KeyPathComparator(\ItemRow.riskRank, order: .reverse)]
+        #expect(model.itemRows.map(\.name) == ["other.mp4", "cache.mp4", "keep.mp4"])
+    }
+
+    @Test func aHigherAnswerRaisesTheShownRiskAndResorts() async throws {
+        let fixture = try Fixture()
+        try fixture.write("cache.mp4", bytes: 20_000)
+        try fixture.write("keep.mp4", bytes: 10_000)
+        let advisor = AdvisorModel(engine: FakeAdviceEngine(rules: ["cache.mp4": .low, "keep.mp4": .medium], answers: ["cache.mp4": .high]),
+                                   keyStore: FakeKeyStore(saved: [.anthropic]), preferencesStore: InMemoryPreferences())
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]), advisor: advisor)
+        await model.scan()
+        model.itemSortOrder = [KeyPathComparator(\ItemRow.riskRank)]
+        #expect(model.itemRows.map(\.name) == ["keep.mp4", "cache.mp4"])
+
+        advisor.prepareRequest(for: model.itemRows.map { $0.subject(categoryName: "Videos") })
+        advisor.sendPending()
+        try await waitUntil { advisor.pendingRequest == nil }
+
+        #expect(model.itemRows.map(\.name) == ["cache.mp4", "keep.mp4"])
+        #expect(model.itemRows.first?.risk == .high)
+        #expect(advisor.advice[model.itemRows[0].id]?.sourcesDisagree == true)
+    }
+
+    @Test func aChangedItemDoesNotKeepAnOldAnswersRisk() async throws {
+        let fixture = try Fixture()
+        try fixture.write("download.mp4", bytes: 20_000)
+        let advisor = AdvisorModel(engine: FakeAdviceEngine(answers: ["download.mp4": .low]),
+                                   keyStore: FakeKeyStore(saved: [.anthropic]), preferencesStore: InMemoryPreferences())
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]), advisor: advisor)
+        await model.scan()
+        advisor.prepareRequest(for: model.itemRows.map { $0.subject(categoryName: "Videos") })
+        advisor.sendPending()
+        try await waitUntil { advisor.pendingRequest == nil }
+        #expect(model.itemRows.map(\.risk) == [.low])
+
+        await model.scan()
+        #expect(model.itemRows.map(\.risk) == [.low])
+
+        // A different file at the same path.
+        try fixture.write("download.mp4", bytes: 90_000)
+        await model.scan()
+        #expect(model.itemRows.map(\.risk) == [nil])
+    }
+
+    @Test func noAdvisorMeansNoRisks() async throws {
+        let fixture = try Fixture()
+        try fixture.write("a.mp4", bytes: 10_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]))
+
+        await model.scan()
+
+        #expect(model.itemRows.map(\.risk) == [nil])
+        #expect(!model.riskSummary.hasJudgedItems)
+    }
+
     @Test func clearsTheItemSelectionWhenTheCategoryChanges() {
         let model = ScanModel()
         model.selectedCategory = .videos
@@ -121,17 +234,38 @@ import Testing
         #expect(model.selectedItems.isEmpty)
     }
 
-    @Test func separatesCloudPlaceholdersFromUnreadableItems() {
+    @Test func separatesProtectedItemsCloudPlaceholdersAndOtherFailures() {
         let url = URL(fileURLWithPath: "/tmp/x")
         let counts = UnmeasuredCounts([
             ScanIssue(url: url, kind: .notPermitted),
+            ScanIssue(url: url, kind: .notPermitted),
+            ScanIssue(url: url, kind: .accessDenied),
             ScanIssue(url: url, kind: .skippedDataless),
             ScanIssue(url: url, kind: .vanished),
             ScanIssue(url: url, kind: .other(domain: "NSPOSIXErrorDomain", code: 5)),
         ])
 
+        #expect(counts.protectedByMacOS == 2)
         #expect(counts.unreadable == 3)
         #expect(counts.cloudOnly == 1)
+    }
+
+    @Test func noIssuesMeansNothingUnmeasured() {
+        let counts = UnmeasuredCounts([])
+
+        #expect(counts == UnmeasuredCounts(protectedByMacOS: 0, unreadable: 0, cloudOnly: 0))
+        #expect(counts.isEmpty)
+    }
+
+    /// The section appears whenever any one group is non-empty, including
+    /// protected items alone.
+    @Test(arguments: [ScanIssue.Kind.notPermitted, .accessDenied, .skippedDataless])
+    func oneIssueOfAnyGroupIsNotEmpty(kind: ScanIssue.Kind) {
+        #expect(!UnmeasuredCounts([ScanIssue(url: URL(fileURLWithPath: "/tmp/x"), kind: kind)]).isEmpty)
+    }
+
+    @Test func fullDiskAccessLinkNamesTheFullDiskAccessPane() {
+        #expect(FullDiskAccess.settingsURL.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
     }
 
     @Test func reportsAFailureForAMissingRoot() async throws {
@@ -187,7 +321,7 @@ private final class Fixture {
 
     deinit {
         // Refuse to delete anything outside the temporary directory.
-        guard url.path.hasPrefix(FileManager.default.temporaryDirectory.path),
+        guard Self.item(url, isInside: FileManager.default.temporaryDirectory),
               url.lastPathComponent.hasPrefix("StorageCouncilTests-")
         else { return }
         try? FileManager.default.removeItem(at: url)
@@ -195,9 +329,18 @@ private final class Fixture {
 
     /// Removes an item this fixture created. Paths stay inside `url`.
     func remove(_ relativePath: String) throws {
-        let item = url.appending(path: relativePath).standardizedFileURL
-        guard item.path.hasPrefix(url.standardizedFileURL.path + "/") else { return }
+        let item = url.appending(path: relativePath)
+        guard Self.item(item, isInside: url) else { return }
         try FileManager.default.removeItem(at: item)
+    }
+
+    /// Compares resolved path components, so neither a symbolic link nor
+    /// `..` nor a sibling sharing a name prefix can pass.
+    private static func item(_ item: URL, isInside folder: URL) -> Bool {
+        let itemComponents = item.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let folderComponents = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        return itemComponents.count > folderComponents.count
+            && Array(itemComponents.prefix(folderComponents.count)) == folderComponents
     }
 
     func write(_ relativePath: String, bytes: Int) throws {

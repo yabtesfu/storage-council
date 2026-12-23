@@ -1,0 +1,152 @@
+import Foundation
+import SwiftUI
+import Testing
+@testable import StorageCouncilCore
+@testable import StorageCouncilUI
+
+/// Draws the advisor screens with sample advice, in light and dark
+/// appearance, to PNG files for a person to look at. It checks nothing on its
+/// own, uses the fake engine and key store, and overwrites files of the same
+/// names. Run with
+/// `STORAGE_COUNCIL_RENDER_DIR=/some/folder swift test --filter AdvisorScreenRendering`.
+@MainActor
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["STORAGE_COUNCIL_RENDER_DIR"] != nil))
+struct AdvisorScreenRenderingTests {
+    private let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["STORAGE_COUNCIL_RENDER_DIR"] ?? "/dev/null")
+
+    private let items = [
+        Self.item("/Users/example/Library/Developer/Xcode/DerivedData", gigabytes: 38, folder: true),
+        Self.item("/Users/example/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw", gigabytes: 64),
+        Self.item("/Users/example/.ollama/models", gigabytes: 21, folder: true),
+        Self.item("/Users/example/Library/Caches/Homebrew", gigabytes: 6, folder: true),
+        Self.item("/Users/example/Projects/site/.git", gigabytes: 2, folder: true),
+        Self.item("/Users/example/Downloads/export-final.mov", gigabytes: 4),
+    ]
+
+    private let engine = FakeAdviceEngine(
+        rules: ["DerivedData": .low, "Docker.raw": .high, "models": .medium, "Homebrew": .low, ".git": .high],
+        answers: ["DerivedData": .medium, "export-final.mov": .high],
+        privateNames: ["Docker.raw"])
+
+    private func advisor(keys: FakeKeyStore = FakeKeyStore(saved: [.anthropic])) -> AdvisorModel {
+        let model = AdvisorModel(engine: engine, keyStore: keys, preferencesStore: InMemoryPreferences(), highlightDuration: .seconds(60))
+        model.checkBuiltIn(items.map { ItemRow.subject(for: $0, categoryName: "Developer files") })
+        model.refreshKeyStatus()
+        return model
+    }
+
+    private func answered() async throws -> AdvisorModel {
+        let model = advisor()
+        model.prepareRequest(for: items.map { ItemRow.subject(for: $0, categoryName: "Developer files") })
+        model.sendPending()
+        try await waitUntil { model.pendingRequest == nil }
+        return model
+    }
+
+    private func rows(_ advisor: AdvisorModel) -> [ItemRow] {
+        ItemRow.sorted(items.map { ItemRow($0, risk: advisor.advice[$0.url]?.shown?.risk) }, by: [KeyPathComparator(\ItemRow.size, order: .reverse)])
+    }
+
+    private func summary(_ rows: [ItemRow]) -> RiskSummary {
+        var summary = RiskSummary()
+        for row in rows {
+            if let risk = row.risk { summary.bytes[risk, default: 0] += row.size } else { summary.notJudged += row.size }
+        }
+        return summary
+    }
+
+    private func window(_ advisor: AdvisorModel, selected: Int) -> some View {
+        let rows = rows(advisor)
+        var result = ScanResult(root: URL(fileURLWithPath: "/System/Volumes/Data"))
+        result.largestItems[.developerFiles] = items
+        return HStack(spacing: 0) {
+            CategoryDetail(category: .developerFiles, result: result, rows: rows, selection: .constant([rows[selected].id]),
+                           sortOrder: .constant([KeyPathComparator(\ItemRow.size, order: .reverse)]),
+                           advisor: advisor, riskSummary: summary(rows))
+            Divider()
+            AdviceInspector(advisor: advisor, rows: [rows[selected]], categoryName: "Developer files")
+                .frame(width: 330)
+        }
+    }
+
+    @Test func tableAndInspector() async throws {
+        let builtInOnly = advisor()
+        try renderPNG(window(builtInOnly, selected: 1), size: CGSize(width: 1100, height: 560), to: output, as: "advice-built-in")
+
+        let model = try await answered()
+        // DerivedData: the rule says low impact, the answer says medium.
+        try renderPNG(window(model, selected: 1), size: CGSize(width: 1100, height: 560), to: output, as: "advice-disagree")
+        try renderPNG(window(model, selected: 3), size: CGSize(width: 1100, height: 560), to: output, as: "advice-answer-only")
+
+        // DerivedData grew after the answer: the earlier medium still outranks the low rule.
+        var grown = ItemRow.subject(for: items[0], categoryName: "Developer files")
+        grown.sizeBytes += 1_000_000_000
+        model.resultReplaced()
+        model.checkBuiltIn([grown])
+        try renderPNG(window(model, selected: 1), size: CGSize(width: 1100, height: 640), to: output, as: "advice-outdated")
+    }
+
+    @Test func inspectorStates() async throws {
+        let failing = AdvisorModel(engine: FakeAdviceEngine(sendFailure: .failed("The Mac is offline.")), keyStore: FakeKeyStore(saved: [.anthropic]),
+                                   preferencesStore: InMemoryPreferences())
+        failing.refreshKeyStatus()
+        let row = ItemRow(items[5])
+        failing.prepareRequest(for: [row.subject(categoryName: "Videos")])
+        failing.sendPending()
+        try await waitUntil { failing.sendState != .sending }
+        failing.cancelRequest()
+        try renderPNG(AdviceInspector(advisor: failing, rows: [row], categoryName: "Videos"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-error")
+
+        let waiting = AdvisorModel(engine: FakeAdviceEngine(waitsForCancellation: true), keyStore: FakeKeyStore(saved: [.anthropic]),
+                                   preferencesStore: InMemoryPreferences())
+        waiting.refreshKeyStatus()
+        waiting.prepareRequest(for: [row.subject(categoryName: "Videos")])
+        waiting.sendPending()
+        try renderPNG(AdviceInspector(advisor: waiting, rows: [row], categoryName: "Videos"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-waiting")
+        waiting.cancelRequest()
+
+        let noKey = advisor(keys: FakeKeyStore())
+        try renderPNG(AdviceInspector(advisor: noKey, rows: [row], categoryName: "Videos"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-no-key")
+
+        let model = advisor()
+        try renderPNG(AdviceInspector(advisor: model, rows: rows(model), categoryName: "Developer files"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-several")
+        try renderPNG(AdviceInspector(advisor: model, rows: [], categoryName: "Developer files"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-none")
+    }
+
+    @Test func confirmationSheet() async throws {
+        let model = advisor()
+        model.prepareRequest(for: items.map { ItemRow.subject(for: $0, categoryName: "Developer files") })
+        let request = try #require(model.pendingRequest)
+        try renderPNG(SendConfirmationSheet(advisor: model, request: request), size: CGSize(width: 700, height: 560), to: output, as: "sheet")
+        try renderPNG(SendConfirmationSheet(advisor: model, request: request, showsExactText: true), size: CGSize(width: 700, height: 760), to: output, as: "sheet-exact-text")
+
+        let failing = AdvisorModel(engine: FakeAdviceEngine(sendFailure: .failed("Anthropic Claude did not accept the API key.")),
+                                   keyStore: FakeKeyStore(saved: [.anthropic]), preferencesStore: InMemoryPreferences())
+        failing.prepareRequest(for: [ItemRow.subject(for: items[0], categoryName: "Developer files")])
+        failing.sendPending()
+        try await waitUntil { failing.sendState != .sending }
+        try renderPNG(SendConfirmationSheet(advisor: failing, request: try #require(failing.pendingRequest)), size: CGSize(width: 700, height: 460), to: output, as: "sheet-error")
+
+        let sending = AdvisorModel(engine: FakeAdviceEngine(waitsForCancellation: true), keyStore: FakeKeyStore(saved: [.anthropic]),
+                                   preferencesStore: InMemoryPreferences())
+        sending.prepareRequest(for: [ItemRow.subject(for: items[0], categoryName: "Developer files")])
+        sending.sendPending()
+        try renderPNG(SendConfirmationSheet(advisor: sending, request: try #require(sending.pendingRequest)), size: CGSize(width: 700, height: 460), to: output, as: "sheet-sending")
+        sending.cancelRequest()
+
+        let onlyPrivate = advisor()
+        onlyPrivate.prepareRequest(for: [ItemRow.subject(for: items[1], categoryName: "Developer files")])
+        try renderPNG(SendConfirmationSheet(advisor: onlyPrivate, request: try #require(onlyPrivate.pendingRequest)), size: CGSize(width: 700, height: 360), to: output, as: "sheet-nothing-to-send")
+    }
+
+    @Test func settings() throws {
+        let keys = FakeKeyStore(saved: [.anthropic])
+        try renderPNG(AdvisorSettingsView(advisor: advisor(keys: keys)), size: CGSize(width: 520, height: 560), to: output, as: "settings")
+    }
+
+    private static func item(_ path: String, gigabytes: Int64, folder: Bool = false) -> CategoryItem {
+        var size = SizeTotal()
+        size.add(logical: gigabytes * 1_000_000_000, allocated: gigabytes * 1_000_000_000)
+        return CategoryItem(url: URL(fileURLWithPath: path), kind: folder ? .folder : .file, size: size)
+    }
+}
