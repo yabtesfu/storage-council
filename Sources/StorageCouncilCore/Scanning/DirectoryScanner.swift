@@ -13,8 +13,9 @@ public enum ScanError: Error, Equatable {
 ///   macOS 27.3), so a device check alone would let a scan of `/` walk into
 ///   `/System/Volumes/Data` and count every user file twice.
 /// - A file with several hard links is counted once. Its size is attributed to
-///   whichever of its directories is merged first, so folder and category
-///   totals for such files can differ between scans; the overall total does not.
+///   whichever of its directories is merged first, so folder totals,
+///   category totals and category items for such files can differ between
+///   scans; the overall total does not.
 /// - Dataless (cloud placeholder) directories are not listed, because listing
 ///   them makes the File Provider download their contents.
 /// - Items that cannot be read are recorded in `ScanResult.issues` and the scan continues.
@@ -80,7 +81,7 @@ public struct DirectoryScanner: Sendable {
         let rootPlacement = Self.placement(of: root, labels: labels)
 
         var accumulator = ScanAccumulator(root: root, largestFileLimit: largestFileLimit)
-        var pending = [WorkItem(url: root, index: 0, placement: rootPlacement)]
+        var pending = [accumulator.rootItem(placement: rootPlacement)]
         let clock = ContinuousClock()
         var lastReport = clock.now
         let largestFileLimit = largestFileLimit
@@ -153,7 +154,7 @@ public struct DirectoryScanner: Sendable {
             return listing
         }
 
-        var largestFiles = LargestFiles(limit: largestFileLimit)
+        var largestByExtension: [String: LargestFiles] = [:]
         for (offset, entry) in entries.enumerated() {
             if offset % cancellationCheckInterval == 0 {
                 try Task.checkCancellation()
@@ -215,12 +216,16 @@ public struct DirectoryScanner: Sendable {
             listing.allocatedSize += file.allocatedSize
             listing.fileCount += 1
             let fileExtension = FileTypeClassifier.normalizedExtension(of: entry.pathExtension)
-            listing.filesByExtension[fileExtension, default: SizeTotal()].add(logical: logicalSize, allocated: allocatedSize)
-            largestFiles.consider(file)
+            listing.filesByExtension[fileExtension, default: ExtensionGroup()].total.add(logical: logicalSize, allocated: allocatedSize)
+            largestByExtension[fileExtension, default: LargestFiles(limit: largestFileLimit)].consider(file)
         }
 
-        // The global top N is always within the union of each directory's top N.
-        listing.largestFiles = largestFiles.sortedEntries()
+        // Every file of a directory shares one placement and each extension
+        // one category, so any top N list, overall or per category, is
+        // within the union of these per extension lists.
+        for (fileExtension, files) in largestByExtension {
+            listing.filesByExtension[fileExtension]?.largestFiles = files.sortedEntries()
+        }
         return listing
     }
 
@@ -268,7 +273,7 @@ public struct DirectoryScanner: Sendable {
     /// TN3150 documents for detecting `SF_DATALESS`; during traversal the
     /// parent has already been listed, so no intermediate dataless directory
     /// can be materialized by this call.
-    fileprivate static func status(of url: URL, followingLinks: Bool = false) throws -> stat {
+    static func status(of url: URL, followingLinks: Bool = false) throws -> stat {
         var info = stat()
         let returnCode = url.withUnsafeFileSystemRepresentation { path in
             path.map { followingLinks ? stat($0, &info) : lstat($0, &info) } ?? -1
@@ -277,213 +282,6 @@ public struct DirectoryScanner: Sendable {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         return info
-    }
-}
-
-/// Identifies a file system object independently of the path used to reach it.
-private struct FileIdentity: Hashable, Sendable {
-    let device: dev_t
-    let inode: ino_t
-
-    init(_ info: stat) {
-        device = info.st_dev
-        inode = info.st_ino
-    }
-}
-
-/// What a directory's position in the tree says about its files' categories.
-private struct Placement: Sendable {
-    /// Set inside a bundle whose whole contents belong to one category.
-    var forced: FileCategory?
-    /// The innermost labelled folder, for files whose type is unknown.
-    var fallback: FileCategory?
-
-    func entering(_ directory: URL, identity: FileIdentity, labels: [FileIdentity: FileCategory]) -> Placement {
-        if forced != nil { return self }
-        let fileExtension = FileTypeClassifier.normalizedExtension(of: directory.pathExtension)
-        if let rule = FileTypeClassifier.bundleRule(forExtension: fileExtension),
-           rule.markers.contains(where: { (try? DirectoryScanner.status(of: directory.appending(path: $0))) != nil }) {
-            return Placement(forced: rule.category)
-        }
-        if let label = labels[identity] {
-            return Placement(fallback: label)
-        }
-        return self
-    }
-}
-
-private struct WorkItem: Sendable {
-    let url: URL
-    let index: Int
-    let placement: Placement
-}
-
-private struct Subdirectory: Sendable {
-    let url: URL
-    let placement: Placement
-}
-
-private struct HardLinkedFile: Sendable {
-    let inode: UInt64
-    let entry: FileEntry
-}
-
-/// What one child task found in one directory, before merging.
-private struct DirectoryListing: Sendable {
-    let url: URL
-    let index: Int
-    let placement: Placement
-    var logicalSize: Int64 = 0
-    var allocatedSize: Int64 = 0
-    var fileCount = 0
-    /// Files counted in this directory, by normalized extension. Turning
-    /// extensions into categories is left to the coordinator, which owns the
-    /// lookup cache.
-    var filesByExtension: [String: SizeTotal] = [:]
-    var largestFiles: [FileEntry] = []
-    var hardLinkedFiles: [HardLinkedFile] = []
-    var subdirectories: [Subdirectory] = []
-    var issues: [ScanIssue] = []
-    var symbolicLinks = 0
-    var mountPoints = 0
-    var excluded: [URL] = []
-}
-
-/// Owned by the coordinating task only, so it needs no synchronization.
-private struct ScanAccumulator {
-    private var result: ScanResult
-    private var countedHardLinks = Set<UInt64>()
-    private var largestFiles: LargestFiles
-    private var classifier = FileTypeClassifier()
-    private var directoriesScanned = 0
-    private var filesFound = 0
-    private var allocatedSizeFound: Int64 = 0
-
-    init(root: URL, largestFileLimit: Int) {
-        result = ScanResult(root: root)
-        largestFiles = LargestFiles(limit: largestFileLimit)
-    }
-
-    /// Adds a listing's findings and returns its subdirectories as new work.
-    /// Subdirectory nodes are appended here, after their parent's node, which
-    /// keeps the parent-before-child order `finish()` relies on.
-    mutating func merge(_ listing: DirectoryListing) -> [WorkItem] {
-        directoriesScanned += 1
-        add(logical: listing.logicalSize, allocated: listing.allocatedSize, files: listing.fileCount, to: listing.index)
-        for (fileExtension, total) in listing.filesByExtension {
-            let category = category(forExtension: fileExtension, in: listing.placement)
-            result.categories[category, default: SizeTotal()].add(total)
-        }
-        // Most directories hold fewer files than the limit, so their whole
-        // list arrives here. Only entries that can still enter the global list
-        // are classified; the list is sorted, so the first refusal ends it.
-        for var entry in listing.largestFiles {
-            guard largestFiles.wouldKeep(allocatedSize: entry.allocatedSize) else { break }
-            entry.category = category(of: entry.url, in: listing.placement)
-            largestFiles.consider(entry)
-        }
-
-        for linked in listing.hardLinkedFiles {
-            if countedHardLinks.insert(linked.inode).inserted {
-                var entry = linked.entry
-                entry.category = category(of: entry.url, in: listing.placement)
-                add(logical: entry.logicalSize, allocated: entry.allocatedSize, files: 1, to: listing.index)
-                result.categories[entry.category, default: SizeTotal()].add(logical: entry.logicalSize, allocated: entry.allocatedSize)
-                largestFiles.consider(entry)
-            } else {
-                result.hardLinkDuplicatesSkipped += 1
-            }
-        }
-
-        result.issues.append(contentsOf: listing.issues)
-        result.symbolicLinksSkipped += listing.symbolicLinks
-        result.mountPointsSkipped += listing.mountPoints
-        result.excludedDirectories.append(contentsOf: listing.excluded)
-
-        return listing.subdirectories.map { subdirectory in
-            result.directories.append(DirectoryNode(name: subdirectory.url.lastPathComponent, parentIndex: listing.index))
-            return WorkItem(url: subdirectory.url, index: result.directories.count - 1, placement: subdirectory.placement)
-        }
-    }
-
-    private mutating func category(forExtension fileExtension: String, in placement: Placement) -> FileCategory {
-        placement.forced ?? classifier.category(forExtension: fileExtension) ?? placement.fallback ?? .other
-    }
-
-    private mutating func category(of file: URL, in placement: Placement) -> FileCategory {
-        category(forExtension: FileTypeClassifier.normalizedExtension(of: file.pathExtension), in: placement)
-    }
-
-    func progress(at directory: URL) -> ScanProgress {
-        ScanProgress(
-            directoriesScanned: directoriesScanned,
-            filesFound: filesFound,
-            allocatedSizeFound: allocatedSizeFound,
-            issueCount: result.issues.count,
-            currentDirectory: directory
-        )
-    }
-
-    /// Every child has a higher index than its parent, so one pass in reverse
-    /// order adds each subtree into its parent after the subtree is complete.
-    mutating func finish() -> ScanResult {
-        for index in result.directories.indices.reversed() {
-            guard let parent = result.directories[index].parentIndex else { continue }
-            let child = result.directories[index]
-            result.directories[parent].logicalSize += child.logicalSize
-            result.directories[parent].allocatedSize += child.allocatedSize
-            result.directories[parent].fileCount += child.fileCount
-        }
-        result.largestFiles = largestFiles.sortedEntries()
-        return result
-    }
-
-    private mutating func add(logical: Int64, allocated: Int64, files: Int, to index: Int) {
-        result.directories[index].logicalSize += logical
-        result.directories[index].allocatedSize += allocated
-        result.directories[index].fileCount += files
-        filesFound += files
-        allocatedSizeFound += allocated
-    }
-}
-
-/// Keeps the `limit` largest files without sorting every file seen: entries
-/// accumulate up to twice the limit, then the list is sorted and cut back.
-struct LargestFiles {
-    let limit: Int
-    private var entries: [FileEntry] = []
-    private var threshold = Int64.min
-
-    init(limit: Int) {
-        self.limit = limit
-    }
-
-    func wouldKeep(allocatedSize: Int64) -> Bool {
-        entries.count < limit || allocatedSize > threshold
-    }
-
-    mutating func consider(_ entry: FileEntry) {
-        guard wouldKeep(allocatedSize: entry.allocatedSize) else { return }
-        entries.append(entry)
-        if entries.count >= limit * 2 {
-            trim()
-        }
-    }
-
-    func sortedEntries() -> [FileEntry] {
-        Array(entries.sorted(by: Self.isOrderedBefore).prefix(limit))
-    }
-
-    private mutating func trim() {
-        entries = sortedEntries()
-        threshold = entries.count == limit ? entries[limit - 1].allocatedSize : .min
-    }
-
-    private static func isOrderedBefore(_ lhs: FileEntry, _ rhs: FileEntry) -> Bool {
-        if lhs.allocatedSize != rhs.allocatedSize {
-            return lhs.allocatedSize > rhs.allocatedSize
-        }
-        return lhs.url.path < rhs.url.path
     }
 }
 

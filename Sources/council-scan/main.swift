@@ -85,6 +85,10 @@ func scanAndReport(_ root: URL, parallelism: Int, excluding excludedDirectories:
         for (category, size) in categories {
             let share = (Double(size.allocatedSize) / Double(total)).formatted(.percent.precision(.fractionLength(1)))
             print("  \(column(formatted(size.allocatedSize)))  \(column(share, width: 6))  \(category.title) (\(size.fileCount) \(size.fileCount == 1 ? "file" : "files"))")
+            for item in (result.largestItems[category] ?? []).prefix(3) {
+                let suffix = item.kind == .folder ? "/" : ""
+                print("  \(column("", width: 20))\(column(formatted(item.size.allocatedSize)))  \(item.url.path)\(suffix)")
+            }
         }
     }
 

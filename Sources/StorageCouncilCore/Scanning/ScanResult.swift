@@ -17,6 +17,23 @@ public struct FileEntry: Sendable, Equatable {
     public internal(set) var category: FileCategory = .other
 }
 
+/// One entry in a category's list of largest items: a file, or a folder whose
+/// files in that category are reported together, such as an app bundle or one
+/// app's folder inside Caches.
+public struct CategoryItem: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable {
+        case file
+        case folder
+    }
+
+    public let url: URL
+    public let kind: Kind
+    /// For a folder, only its files in this category: an app's cache folder
+    /// listed under Caches leaves out the images inside it, which are listed
+    /// under Images.
+    public let size: SizeTotal
+}
+
 /// An item the scanner could not measure. The scan continues past every issue.
 public struct ScanIssue: Sendable, Equatable {
     public enum Kind: Sendable, Equatable {
@@ -55,6 +72,9 @@ public struct ScanResult: Sendable {
     /// Space by category. Every counted file is in exactly one category, so
     /// these add up to the root's totals.
     public internal(set) var categories: [FileCategory: SizeTotal] = [:]
+    /// Each category's largest items by allocated size, descending. Bounded
+    /// by `DirectoryScanner.largestFileLimit` per category.
+    public internal(set) var largestItems: [FileCategory: [CategoryItem]] = [:]
 
     init(root: URL) {
         self.root = root

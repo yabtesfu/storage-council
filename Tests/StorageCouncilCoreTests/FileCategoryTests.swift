@@ -240,3 +240,190 @@ import Testing
         return try await DirectoryScanner(folderLabels: folderLabels).scan(fixture.url)
     }
 }
+
+@Suite struct CategoryItemTests {
+    @Test func listsEachFolderInsideALabelledFolderAsOneItem() async throws {
+        let fixture = try TemporaryDirectory()
+        // Sizes differ by more than one 4 KB block, so their order by allocated size is fixed.
+        try fixture.write("cache/AppA/blob", bytes: 60_000)
+        try fixture.write("cache/AppA/sub/more", bytes: 40_000)
+        try fixture.write("cache/AppB/blob", bytes: 30_000)
+        try fixture.write("cache/loose", bytes: 10_000)
+
+        let result = try await scan(fixture, labels: ["cache": .caches])
+
+        let items = try #require(result.largestItems[.caches])
+        #expect(items.map(\.url.lastPathComponent) == ["AppA", "AppB", "loose"])
+        #expect(items.map(\.kind) == [.folder, .folder, .file])
+        #expect(items.map(\.size.logicalSize) == [100_000, 30_000, 10_000])
+        #expect(items[0].size.fileCount == 2)
+    }
+
+    @Test func listsAFileOfAnotherTypeInsideALabelledFolderOnItsOwn() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("cache/AppA/blob", bytes: 6_000)
+        try fixture.write("cache/AppA/clip.mp4", bytes: 9_000)
+
+        let result = try await scan(fixture, labels: ["cache": .caches])
+
+        #expect(result.largestItems[.caches]?.map(\.size.logicalSize) == [6_000])
+        #expect(result.largestItems[.videos]?.map(\.url.lastPathComponent) == ["clip.mp4"])
+        #expect(result.largestItems[.videos]?.first?.kind == .file)
+    }
+
+    @Test func keepsFilesWhoseTypeMatchesTheLabelInTheFolderItem() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("developer/Toolchain/lib.dylib", bytes: 5_000)
+        try fixture.write("developer/Toolchain/data", bytes: 1_000)
+
+        let result = try await scan(fixture, labels: ["developer": .developerFiles])
+
+        let items = try #require(result.largestItems[.developerFiles])
+        #expect(items.count == 1)
+        #expect(items.first?.url.lastPathComponent == "Toolchain")
+        #expect(items.first?.size.logicalSize == 6_000)
+    }
+
+    @Test func listsAppsAsWholeBundles() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("A.app/Contents/Info.plist", bytes: 1_000)
+        try fixture.write("A.app/Contents/MacOS/A", bytes: 9_000)
+        try fixture.write("A.app/Contents/Library/Helper.app/Contents/Info.plist", bytes: 1_000)
+        try fixture.write("A.app/Contents/Library/Helper.app/Contents/MacOS/Helper", bytes: 4_000)
+        try fixture.write("B.app/Contents/Info.plist", bytes: 1_000)
+        try fixture.write("B.app/Contents/MacOS/B", bytes: 2_000)
+
+        let result = try await scan(fixture, labels: [:])
+
+        let items = try #require(result.largestItems[.apps])
+        #expect(items.map(\.url.lastPathComponent) == ["A.app", "B.app"])
+        #expect(items.map(\.size.logicalSize) == [15_000, 3_000])
+    }
+
+    @Test func countsCachesAndLogsInsideAppContainersUnderTheApp() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("containers/com.example.tool/Data/Library/Caches/blob", bytes: 5_000)
+        try fixture.write("containers/com.example.tool/Data/Library/Logs/run", bytes: 700)
+        try fixture.write("containers/com.example.tool/Data/tmp/scratch", bytes: 300)
+        try fixture.write("containers/com.example.tool/Data/Library/Application Support/state", bytes: 2_000)
+
+        let result = try await scan(fixture, labels: ["containers": .appData])
+
+        #expect(result.categories[.caches]?.logicalSize == 5_300)
+        #expect(result.categories[.logs]?.logicalSize == 700)
+        #expect(result.categories[.appData]?.logicalSize == 2_000)
+        #expect(result.largestItems[.caches]?.map(\.url.lastPathComponent) == ["com.example.tool"])
+        #expect(result.largestItems[.logs]?.map(\.url.lastPathComponent) == ["com.example.tool"])
+        #expect(result.largestItems[.appData]?.map(\.url.lastPathComponent) == ["com.example.tool"])
+    }
+
+    @Test func treatsACachesFolderInAppDataAsACacheOnlyUnderLibrary() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("containers/com.example.tool/Caches/blob", bytes: 4_000)
+
+        let result = try await scan(fixture, labels: ["containers": .appData])
+
+        #expect(result.categories[.appData]?.logicalSize == 4_000)
+        #expect(result.categories[.caches] == nil)
+    }
+
+    @Test func listsAnAppInsideALabelledFoldersItemAsItsOwnItem() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("cache/AppA/blob", bytes: 10_000)
+        try fixture.write("cache/AppA/Copy.app/Contents/Info.plist", bytes: 1_000)
+        try fixture.write("cache/AppA/Copy.app/Contents/MacOS/Copy", bytes: 20_000)
+
+        let result = try await scan(fixture, labels: ["cache": .caches])
+
+        #expect(result.largestItems[.caches]?.map(\.size.logicalSize) == [10_000])
+        #expect(result.largestItems[.apps]?.map(\.url.lastPathComponent) == ["Copy.app"])
+        #expect(result.largestItems[.apps]?.first?.size.logicalSize == 21_000)
+    }
+
+    @Test func treatsAScanRootInsideAnItemAsTheItem() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("cache/AppA/blob", bytes: 10_000)
+        try fixture.write("cache/AppA/sub/more", bytes: 20_000)
+
+        let folderLabels = [fixture.url.appending(path: "cache", directoryHint: .isDirectory): FileCategory.caches]
+        let root = fixture.url.appending(path: "cache/AppA", directoryHint: .isDirectory)
+        let result = try await DirectoryScanner(folderLabels: folderLabels).scan(root)
+
+        let items = try #require(result.largestItems[.caches])
+        #expect(items.count == 1)
+        #expect(items.first?.kind == .folder)
+        #expect(items.first?.url.path == result.root.path)
+        #expect(items.first?.size.logicalSize == 30_000)
+    }
+
+    // A UI opens or reveals items by path, so a folder item must use the same
+    // form of path as the files inside it.
+    @Test func givesFolderItemsThePathFormOfTheirFiles() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("cache/AppA/blob", bytes: 10_000)
+
+        let result = try await scan(fixture, labels: ["cache": .caches])
+
+        let folder = try #require(result.largestItems[.caches]?.first)
+        let file = try #require(result.largestFiles.first { $0.url.lastPathComponent == "blob" })
+        #expect(file.url.path.hasPrefix(folder.url.path + "/"))
+    }
+
+    @Test func doesNotTreatACachesFolderOutsideAppDataAsACache() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("project/Library/Caches/blob", bytes: 4_000)
+
+        let result = try await scan(fixture, labels: [:])
+
+        #expect(result.categories[.other]?.logicalSize == 4_000)
+        #expect(result.categories[.caches] == nil)
+    }
+
+    @Test func boundsEachCategoryListByTheLimit() async throws {
+        let fixture = try TemporaryDirectory()
+        for index in 0..<5 {
+            try fixture.write("cache/App\(index)/blob", bytes: 10_000 * (index + 1))
+            try fixture.write("clip\(index).mp4", bytes: 10_000 * (index + 1))
+        }
+
+        let folderLabels = [fixture.url.appending(path: "cache", directoryHint: .isDirectory): FileCategory.caches]
+        let result = try await DirectoryScanner(largestFileLimit: 3, folderLabels: folderLabels).scan(fixture.url)
+
+        #expect(result.largestItems[.caches]?.map(\.url.lastPathComponent) == ["App4", "App3", "App2"])
+        #expect(result.largestItems[.videos]?.map(\.url.lastPathComponent) == ["clip4.mp4", "clip3.mp4", "clip2.mp4"])
+    }
+
+    // With fewer items than the limit, every counted byte appears in exactly
+    // one item of its category.
+    @Test func itemsAddUpToTheirCategoryTotals() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("cache/AppA/blob", bytes: 6_000)
+        try fixture.write("cache/AppA/clip.mp4", bytes: 9_000)
+        try fixture.write("cache/loose", bytes: 2_000)
+        try fixture.write("Tool.app/Contents/Info.plist", bytes: 1_000)
+        try fixture.write("Tool.app/Contents/MacOS/Tool", bytes: 3_000)
+        try fixture.write("notes", bytes: 500)
+        // An untyped hard link joins the AppA item or stays a file of its own,
+        // depending on which directory is merged first; the sums hold either way.
+        try fixture.write("linked/shared", bytes: 7_000)
+        try fixture.hardLink("linked/shared", as: "cache/AppA/shared")
+        // Both names inside items: the link always joins a folder item.
+        try fixture.write("cache/AppB/twin", bytes: 5_000)
+        try fixture.hardLink("cache/AppB/twin", as: "cache/AppA/twin")
+
+        let result = try await scan(fixture, labels: ["cache": .caches])
+
+        for (category, total) in result.categories {
+            let items = result.largestItems[category] ?? []
+            #expect(items.reduce(0) { $0 + $1.size.logicalSize } == total.logicalSize, "\(category)")
+            #expect(items.reduce(0) { $0 + $1.size.fileCount } == total.fileCount, "\(category)")
+        }
+    }
+
+    private func scan(_ fixture: TemporaryDirectory, labels: [String: FileCategory]) async throws -> ScanResult {
+        let folderLabels = Dictionary(uniqueKeysWithValues: labels.map { path, category in
+            (fixture.url.appending(path: path, directoryHint: .isDirectory), category)
+        })
+        return try await DirectoryScanner(folderLabels: folderLabels).scan(fixture.url)
+    }
+}
