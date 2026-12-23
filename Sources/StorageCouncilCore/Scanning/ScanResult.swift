@@ -14,6 +14,7 @@ public struct FileEntry: Sendable, Equatable {
     public let url: URL
     public let logicalSize: Int64
     public let allocatedSize: Int64
+    public internal(set) var category: FileCategory = .other
 }
 
 /// An item the scanner could not measure. The scan continues past every issue.
@@ -51,6 +52,9 @@ public struct ScanResult: Sendable {
     public internal(set) var mountPointsSkipped = 0
     /// Directories skipped because they matched `DirectoryScanner.excludedDirectories`.
     public internal(set) var excludedDirectories: [URL] = []
+    /// Space by category. Every counted file is in exactly one category, so
+    /// these add up to the root's totals.
+    public internal(set) var categories: [FileCategory: SizeTotal] = [:]
 
     init(root: URL) {
         self.root = root

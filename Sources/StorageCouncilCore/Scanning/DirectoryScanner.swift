@@ -13,12 +13,17 @@ public enum ScanError: Error, Equatable {
 ///   macOS 27.3), so a device check alone would let a scan of `/` walk into
 ///   `/System/Volumes/Data` and count every user file twice.
 /// - A file with several hard links is counted once. Its size is attributed to
-///   whichever of its directories is merged first, so folder totals for such
-///   files can differ between scans; the overall total does not.
+///   whichever of its directories is merged first, so folder and category
+///   totals for such files can differ between scans; the overall total does not.
 /// - Dataless (cloud placeholder) directories are not listed, because listing
 ///   them makes the File Provider download their contents.
 /// - Items that cannot be read are recorded in `ScanResult.issues` and the scan continues.
 /// - Directories in `excludedDirectories` are not entered or measured.
+/// - Every counted file gets one category: the category of an enclosing app,
+///   virtual machine or sparse bundle first, then the file's type, then the
+///   innermost folder in `folderLabels`, then `.other`. Folders above the scan
+///   root count too, up to the root's volume, so scanning a folder inside an
+///   app gives the same answer as scanning the whole disk.
 public struct DirectoryScanner: Sendable {
     public var largestFileLimit: Int
     /// Directories to skip, with everything inside them. Matched by device and
@@ -27,6 +32,9 @@ public struct DirectoryScanner: Sendable {
     /// Paths that do not exist or are not directories are ignored, and the
     /// scan root itself is always scanned.
     public var excludedDirectories: [URL]
+    /// Categories for files whose type does not identify them, by folder.
+    /// Matched by device and inode like `excludedDirectories`.
+    public var folderLabels: [URL: FileCategory]
     /// Directories listed at the same time. File system calls block their
     /// thread, so this also bounds how many cooperative threads a scan occupies.
     public var parallelism: Int
@@ -36,6 +44,7 @@ public struct DirectoryScanner: Sendable {
     public init(
         largestFileLimit: Int = 100,
         excludedDirectories: [URL] = [],
+        folderLabels: [URL: FileCategory] = FolderLabels.standard(),
         parallelism: Int = 8,
         progressInterval: Duration = .milliseconds(100)
     ) {
@@ -43,6 +52,7 @@ public struct DirectoryScanner: Sendable {
         precondition(parallelism > 0, "parallelism must be positive")
         self.largestFileLimit = largestFileLimit
         self.excludedDirectories = excludedDirectories
+        self.folderLabels = folderLabels
         self.parallelism = parallelism
         self.progressInterval = progressInterval
     }
@@ -65,10 +75,12 @@ public struct DirectoryScanner: Sendable {
             throw ScanError.rootIsNotADirectory(root)
         }
         let rootDevice = try Self.status(of: root).st_dev
-        let exclusions = Self.identities(ofDirectories: excludedDirectories)
+        let exclusions = Set(Self.identities(ofDirectories: excludedDirectories).keys)
+        let labels = Self.identities(ofDirectories: folderLabels)
+        let rootPlacement = Self.placement(of: root, labels: labels)
 
         var accumulator = ScanAccumulator(root: root, largestFileLimit: largestFileLimit)
-        var pending = [WorkItem(url: root, index: 0)]
+        var pending = [WorkItem(url: root, index: 0, placement: rootPlacement)]
         let clock = ContinuousClock()
         var lastReport = clock.now
         let largestFileLimit = largestFileLimit
@@ -79,7 +91,13 @@ public struct DirectoryScanner: Sendable {
                 try Task.checkCancellation()
                 while running < parallelism, let item = pending.popLast() {
                     group.addTask {
-                        try Self.list(item, rootDevice: rootDevice, exclusions: exclusions, largestFileLimit: largestFileLimit)
+                        try Self.list(
+                            item,
+                            rootDevice: rootDevice,
+                            exclusions: exclusions,
+                            labels: labels,
+                            largestFileLimit: largestFileLimit
+                        )
                     }
                     running += 1
                 }
@@ -117,10 +135,11 @@ public struct DirectoryScanner: Sendable {
         _ item: WorkItem,
         rootDevice: dev_t,
         exclusions: Set<FileIdentity>,
+        labels: [FileIdentity: FileCategory],
         largestFileLimit: Int
     ) throws -> DirectoryListing {
         try Task.checkCancellation()
-        var listing = DirectoryListing(url: item.url, index: item.index)
+        var listing = DirectoryListing(url: item.url, index: item.index, placement: item.placement)
 
         let entries: [URL]
         do {
@@ -168,7 +187,8 @@ public struct DirectoryScanner: Sendable {
                 } else if info.st_flags & UInt32(SF_DATALESS) != 0 {
                     listing.issues.append(ScanIssue(url: entry, kind: .skippedDataless))
                 } else {
-                    listing.subdirectories.append(entry)
+                    let placement = item.placement.entering(entry, identity: FileIdentity(info), labels: labels)
+                    listing.subdirectories.append(Subdirectory(url: entry, placement: placement))
                 }
                 continue
             }
@@ -194,6 +214,8 @@ public struct DirectoryScanner: Sendable {
             listing.logicalSize += file.logicalSize
             listing.allocatedSize += file.allocatedSize
             listing.fileCount += 1
+            let fileExtension = FileTypeClassifier.normalizedExtension(of: entry.pathExtension)
+            listing.filesByExtension[fileExtension, default: SizeTotal()].add(logical: logicalSize, allocated: allocatedSize)
             largestFiles.consider(file)
         }
 
@@ -202,27 +224,54 @@ public struct DirectoryScanner: Sendable {
         return listing
     }
 
-    /// Resolves exclusions once per scan. Unlike entries met during traversal,
-    /// an exclusion path is followed through symbolic links, because it names
-    /// the directory the user chose.
-    private static func identities(ofDirectories urls: [URL]) -> Set<FileIdentity> {
-        Set(urls.compactMap { url in
-            var info = stat()
-            let returnCode = url.withUnsafeFileSystemRepresentation { path in
-                path.map { stat($0, &info) } ?? -1
+    /// Resolves exclusions and folder labels once per scan. Unlike entries met
+    /// during traversal, these paths are followed through symbolic links,
+    /// because they name directories the user or the app chose. Paths that are
+    /// missing or not directories are dropped. When two paths reach the same
+    /// directory, the longer path wins, so the result does not depend on
+    /// dictionary order.
+    private static func identities<Value>(ofDirectories directories: [URL: Value]) -> [FileIdentity: Value] {
+        var identities: [FileIdentity: Value] = [:]
+        let ordered = directories.sorted { ($0.key.path.count, $0.key.path) < ($1.key.path.count, $1.key.path) }
+        for (url, value) in ordered {
+            if let info = try? status(of: url, followingLinks: true), info.st_mode & S_IFMT == S_IFDIR {
+                identities[FileIdentity(info)] = value
             }
-            guard returnCode == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
-            return FileIdentity(info)
-        })
+        }
+        return identities
     }
 
-    /// `lstat` on the item itself, which TN3150 documents as the way to detect
-    /// `SF_DATALESS`. Its parent has already been listed, so no intermediate
-    /// dataless directory can be materialized by this call.
-    private static func status(of url: URL) throws -> stat {
+    /// The root's placement, built from the outermost folder inward. A volume
+    /// root starts afresh, so `/System/Volumes/Data` does not inherit the
+    /// label of `/System`, which belongs to the system volume.
+    private static func placement(of root: URL, labels: [FileIdentity: FileCategory]) -> Placement {
+        var placement = Placement()
+        var directory = URL(fileURLWithPath: "/", isDirectory: true)
+        for (offset, component) in root.pathComponents.enumerated() {
+            if offset > 0 {
+                directory = directory.appending(path: component, directoryHint: .isDirectory)
+            }
+            guard let info = try? status(of: directory, followingLinks: true) else { continue }
+            if (try? directory.resourceValues(forKeys: [.isVolumeKey]).isVolume) == true {
+                placement = Placement()
+            }
+            placement = placement.entering(directory, identity: FileIdentity(info), labels: labels)
+        }
+        return placement
+    }
+
+    private static func identities(ofDirectories urls: [URL]) -> [FileIdentity: Void] {
+        identities(ofDirectories: Dictionary(urls.map { ($0, ()) }, uniquingKeysWith: { first, _ in first }))
+    }
+
+    /// `lstat` on the item itself unless `followingLinks`. `lstat` is what
+    /// TN3150 documents for detecting `SF_DATALESS`; during traversal the
+    /// parent has already been listed, so no intermediate dataless directory
+    /// can be materialized by this call.
+    fileprivate static func status(of url: URL, followingLinks: Bool = false) throws -> stat {
         var info = stat()
         let returnCode = url.withUnsafeFileSystemRepresentation { path in
-            path.map { lstat($0, &info) } ?? -1
+            path.map { followingLinks ? stat($0, &info) : lstat($0, &info) } ?? -1
         }
         guard returnCode == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -242,9 +291,36 @@ private struct FileIdentity: Hashable, Sendable {
     }
 }
 
+/// What a directory's position in the tree says about its files' categories.
+private struct Placement: Sendable {
+    /// Set inside a bundle whose whole contents belong to one category.
+    var forced: FileCategory?
+    /// The innermost labelled folder, for files whose type is unknown.
+    var fallback: FileCategory?
+
+    func entering(_ directory: URL, identity: FileIdentity, labels: [FileIdentity: FileCategory]) -> Placement {
+        if forced != nil { return self }
+        let fileExtension = FileTypeClassifier.normalizedExtension(of: directory.pathExtension)
+        if let rule = FileTypeClassifier.bundleRule(forExtension: fileExtension),
+           rule.markers.contains(where: { (try? DirectoryScanner.status(of: directory.appending(path: $0))) != nil }) {
+            return Placement(forced: rule.category)
+        }
+        if let label = labels[identity] {
+            return Placement(fallback: label)
+        }
+        return self
+    }
+}
+
 private struct WorkItem: Sendable {
     let url: URL
     let index: Int
+    let placement: Placement
+}
+
+private struct Subdirectory: Sendable {
+    let url: URL
+    let placement: Placement
 }
 
 private struct HardLinkedFile: Sendable {
@@ -256,12 +332,17 @@ private struct HardLinkedFile: Sendable {
 private struct DirectoryListing: Sendable {
     let url: URL
     let index: Int
+    let placement: Placement
     var logicalSize: Int64 = 0
     var allocatedSize: Int64 = 0
     var fileCount = 0
+    /// Files counted in this directory, by normalized extension. Turning
+    /// extensions into categories is left to the coordinator, which owns the
+    /// lookup cache.
+    var filesByExtension: [String: SizeTotal] = [:]
     var largestFiles: [FileEntry] = []
     var hardLinkedFiles: [HardLinkedFile] = []
-    var subdirectories: [URL] = []
+    var subdirectories: [Subdirectory] = []
     var issues: [ScanIssue] = []
     var symbolicLinks = 0
     var mountPoints = 0
@@ -273,6 +354,7 @@ private struct ScanAccumulator {
     private var result: ScanResult
     private var countedHardLinks = Set<UInt64>()
     private var largestFiles: LargestFiles
+    private var classifier = FileTypeClassifier()
     private var directoriesScanned = 0
     private var filesFound = 0
     private var allocatedSizeFound: Int64 = 0
@@ -288,12 +370,26 @@ private struct ScanAccumulator {
     mutating func merge(_ listing: DirectoryListing) -> [WorkItem] {
         directoriesScanned += 1
         add(logical: listing.logicalSize, allocated: listing.allocatedSize, files: listing.fileCount, to: listing.index)
-        listing.largestFiles.forEach { largestFiles.consider($0) }
+        for (fileExtension, total) in listing.filesByExtension {
+            let category = category(forExtension: fileExtension, in: listing.placement)
+            result.categories[category, default: SizeTotal()].add(total)
+        }
+        // Most directories hold fewer files than the limit, so their whole
+        // list arrives here. Only entries that can still enter the global list
+        // are classified; the list is sorted, so the first refusal ends it.
+        for var entry in listing.largestFiles {
+            guard largestFiles.wouldKeep(allocatedSize: entry.allocatedSize) else { break }
+            entry.category = category(of: entry.url, in: listing.placement)
+            largestFiles.consider(entry)
+        }
 
         for linked in listing.hardLinkedFiles {
             if countedHardLinks.insert(linked.inode).inserted {
-                add(logical: linked.entry.logicalSize, allocated: linked.entry.allocatedSize, files: 1, to: listing.index)
-                largestFiles.consider(linked.entry)
+                var entry = linked.entry
+                entry.category = category(of: entry.url, in: listing.placement)
+                add(logical: entry.logicalSize, allocated: entry.allocatedSize, files: 1, to: listing.index)
+                result.categories[entry.category, default: SizeTotal()].add(logical: entry.logicalSize, allocated: entry.allocatedSize)
+                largestFiles.consider(entry)
             } else {
                 result.hardLinkDuplicatesSkipped += 1
             }
@@ -305,9 +401,17 @@ private struct ScanAccumulator {
         result.excludedDirectories.append(contentsOf: listing.excluded)
 
         return listing.subdirectories.map { subdirectory in
-            result.directories.append(DirectoryNode(name: subdirectory.lastPathComponent, parentIndex: listing.index))
-            return WorkItem(url: subdirectory, index: result.directories.count - 1)
+            result.directories.append(DirectoryNode(name: subdirectory.url.lastPathComponent, parentIndex: listing.index))
+            return WorkItem(url: subdirectory.url, index: result.directories.count - 1, placement: subdirectory.placement)
         }
+    }
+
+    private mutating func category(forExtension fileExtension: String, in placement: Placement) -> FileCategory {
+        placement.forced ?? classifier.category(forExtension: fileExtension) ?? placement.fallback ?? .other
+    }
+
+    private mutating func category(of file: URL, in placement: Placement) -> FileCategory {
+        category(forExtension: FileTypeClassifier.normalizedExtension(of: file.pathExtension), in: placement)
     }
 
     func progress(at directory: URL) -> ScanProgress {
@@ -354,8 +458,12 @@ struct LargestFiles {
         self.limit = limit
     }
 
+    func wouldKeep(allocatedSize: Int64) -> Bool {
+        entries.count < limit || allocatedSize > threshold
+    }
+
     mutating func consider(_ entry: FileEntry) {
-        guard entries.count < limit || entry.allocatedSize > threshold else { return }
+        guard wouldKeep(allocatedSize: entry.allocatedSize) else { return }
         entries.append(entry)
         if entries.count >= limit * 2 {
             trim()

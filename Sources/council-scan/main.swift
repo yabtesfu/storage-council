@@ -75,10 +75,23 @@ func scanAndReport(_ root: URL, parallelism: Int, excluding excludedDirectories:
         }
     }
 
+    // Largest first, with Other last because it is what the rules could not sort.
+    let categories = result.categories
+        .filter { $0.value.fileCount > 0 }
+        .sorted { ($0.key == .other ? 1 : 0, -$0.value.allocatedSize) < ($1.key == .other ? 1 : 0, -$1.value.allocatedSize) }
+    if !categories.isEmpty {
+        let total = max(result.totalAllocatedSize, 1)
+        print("\nBy type (on disk):")
+        for (category, size) in categories {
+            let share = (Double(size.allocatedSize) / Double(total)).formatted(.percent.precision(.fractionLength(1)))
+            print("  \(column(formatted(size.allocatedSize)))  \(column(share, width: 6))  \(category.title) (\(size.fileCount) \(size.fileCount == 1 ? "file" : "files"))")
+        }
+    }
+
     if !result.largestFiles.isEmpty {
         print("\nLargest files (on disk):")
         for file in result.largestFiles {
-            print("  \(column(formatted(file.allocatedSize)))  \(file.url.path)")
+            print("  \(column(formatted(file.allocatedSize)))  \(file.url.path)  [\(file.category.title)]")
         }
     }
 
