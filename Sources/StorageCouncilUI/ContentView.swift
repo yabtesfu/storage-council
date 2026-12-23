@@ -27,7 +27,7 @@ public struct ContentView: View {
                 }
             }
         }
-        .task { model.refreshCapacity() }
+        .task { await model.refreshCapacity() }
     }
 }
 
@@ -147,6 +147,8 @@ private struct CapacitySummary: View {
                 }
                 .gaugeStyle(.linearCapacity)
                 .tint(Double(available) / Double(max(capacity.total, 1)) < 0.1 ? .red : .accentColor)
+                .accessibilityLabel("Disk space used")
+                .accessibilityValue("\(formatted(used)) of \(formatted(capacity.total))")
                 Text("\(formatted(available)) available of \(formatted(capacity.total))")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -155,7 +157,9 @@ private struct CapacitySummary: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
-                ProgressView().controlSize(.small)
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Reading disk capacity")
             }
         }
         .padding(.vertical, 4)
@@ -173,6 +177,7 @@ private struct CategoryRowView: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -206,7 +211,7 @@ private struct Detail: View {
                             .padding(.top, 8)
                     }
                     if let category = model.selectedCategory {
-                        CategoryDetail(category: category, result: result, selection: $model.selectedItems)
+                        CategoryDetail(category: category, result: result, rows: model.itemRows, selection: $model.selectedItems, sortOrder: $model.itemSortOrder)
                     } else {
                         ContentUnavailableView("Select a type", systemImage: "sidebar.left")
                     }
@@ -225,12 +230,13 @@ private struct Detail: View {
     }
 }
 
-private struct ScanningView: View {
+struct ScanningView: View {
     let progress: ScanProgress?
 
     var body: some View {
         VStack(spacing: 12) {
             ProgressView()
+                .accessibilityLabel("Scanning")
             if let progress {
                 Text("\(progress.filesFound.formatted()) files, \(formatted(progress.allocatedSizeFound))")
                     .monospacedDigit()
@@ -248,20 +254,20 @@ private struct ScanningView: View {
     }
 }
 
-private struct CategoryDetail: View {
+struct CategoryDetail: View {
     let category: FileCategory
     let result: ScanResult
+    let rows: [ItemRow]
     @Binding var selection: Set<URL>
-
-    private var rows: [ItemRow] {
-        (result.largestItems[category] ?? []).map(ItemRow.init)
-    }
+    @Binding var sortOrder: [KeyPathComparator<ItemRow>]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(category.title).font(.title2.bold())
+                    Text(category.title)
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     if let total = result.categories[category] {
                         Text(formatted(total.allocatedSize)).font(.title2).monospacedDigit()
@@ -275,22 +281,23 @@ private struct CategoryDetail: View {
             }
             .padding()
 
-            Table(rows, selection: $selection) {
-                TableColumn("Name") { row in
+            Table(rows, selection: $selection, sortOrder: $sortOrder) {
+                TableColumn("Name", value: \.name) { row in
                     Label {
                         Text(row.name)
                     } icon: {
                         Image(nsImage: NSWorkspace.shared.icon(forFile: row.item.url.path))
                             .resizable()
                             .frame(width: 16, height: 16)
+                            .accessibilityHidden(true)
                     }
                     .help(row.item.url.path)
                 }
-                TableColumn("Size") { row in
-                    Text(formatted(row.item.size.allocatedSize)).monospacedDigit()
+                TableColumn("Size", value: \.size) { row in
+                    Text(formatted(row.size)).monospacedDigit()
                 }
                 .width(min: 70, ideal: 90, max: 120)
-                TableColumn("Location") { row in
+                TableColumn("Location", value: \.location) { row in
                     Text(row.location)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -307,16 +314,6 @@ private struct CategoryDetail: View {
             }
         }
         .navigationTitle(category.title)
-    }
-}
-
-private struct ItemRow: Identifiable {
-    let item: CategoryItem
-
-    var id: URL { item.url }
-    var name: String { item.url.lastPathComponent }
-    var location: String {
-        (item.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
     }
 }
 

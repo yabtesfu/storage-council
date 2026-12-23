@@ -110,6 +110,41 @@ import Testing
         #expect(model.selectedItems.map(\.lastPathComponent) == ["keep.mp4"])
     }
 
+    @Test func listsTheSelectedCategoryInTheTableOrder() async throws {
+        let fixture = try Fixture()
+        try fixture.write("b.mp4", bytes: 30_000)
+        try fixture.write("a.mp4", bytes: 10_000)
+        try fixture.write("c.mp4", bytes: 20_000)
+        try fixture.write("photo.jpg", bytes: 5_000)
+        try fixture.write("art.png", bytes: 3_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]))
+
+        await model.scan()
+        #expect(model.selectedCategory == .videos)
+        #expect(model.itemRows.map(\.name) == ["b.mp4", "c.mp4", "a.mp4"])
+
+        model.itemSortOrder = [KeyPathComparator(\ItemRow.name, comparator: String.StandardComparator.localizedStandard)]
+        #expect(model.itemRows.map(\.name) == ["a.mp4", "b.mp4", "c.mp4"])
+
+        // The new category's rows follow the order kept from the last one.
+        model.selectedCategory = .images
+        #expect(model.itemRows.map(\.name) == ["art.png", "photo.jpg"])
+    }
+
+    @Test func aRescanListsItemsInTheChosenOrder() async throws {
+        let fixture = try Fixture()
+        try fixture.write("b.mp4", bytes: 30_000)
+        try fixture.write("a.mp4", bytes: 10_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]))
+        await model.scan()
+        model.itemSortOrder = [KeyPathComparator(\ItemRow.name, comparator: String.StandardComparator.localizedStandard)]
+
+        try fixture.write("c.mp4", bytes: 50_000)
+        await model.scan()
+
+        #expect(model.itemRows.map(\.name) == ["a.mp4", "b.mp4", "c.mp4"])
+    }
+
     @Test func clearsTheItemSelectionWhenTheCategoryChanges() {
         let model = ScanModel()
         model.selectedCategory = .videos
@@ -208,7 +243,7 @@ private final class Fixture {
 
     deinit {
         // Refuse to delete anything outside the temporary directory.
-        guard url.path.hasPrefix(FileManager.default.temporaryDirectory.path),
+        guard Self.item(url, isInside: FileManager.default.temporaryDirectory),
               url.lastPathComponent.hasPrefix("StorageCouncilTests-")
         else { return }
         try? FileManager.default.removeItem(at: url)
@@ -216,9 +251,18 @@ private final class Fixture {
 
     /// Removes an item this fixture created. Paths stay inside `url`.
     func remove(_ relativePath: String) throws {
-        let item = url.appending(path: relativePath).standardizedFileURL
-        guard item.path.hasPrefix(url.standardizedFileURL.path + "/") else { return }
+        let item = url.appending(path: relativePath)
+        guard Self.item(item, isInside: url) else { return }
         try FileManager.default.removeItem(at: item)
+    }
+
+    /// Compares resolved path components, so neither a symbolic link nor
+    /// `..` nor a sibling sharing a name prefix can pass.
+    private static func item(_ item: URL, isInside folder: URL) -> Bool {
+        let itemComponents = item.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let folderComponents = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        return itemComponents.count > folderComponents.count
+            && Array(itemComponents.prefix(folderComponents.count)) == folderComponents
     }
 
     func write(_ relativePath: String, bytes: Int) throws {
