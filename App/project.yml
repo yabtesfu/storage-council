@@ -1,0 +1,72 @@
+# XcodeGen spec for the Storage Council app. This file is the source of truth
+# for the project: build settings changed in Xcode's editor are lost on the
+# next `xcodegen generate`. After editing, run `xcodegen generate` in this
+# folder and commit the regenerated StorageCouncil.xcodeproj with this file.
+#
+# The generated project.pbxproj records the name of the folder that holds the
+# package (`path: ..`), so regenerating in a checkout with a different folder
+# name, such as a worktree, changes two lines of it. That change is harmless.
+name: StorageCouncil
+
+options:
+  deploymentTarget:
+    macOS: "27.0"
+  createIntermediateGroups: true
+  # Keeps Xcode from offering to "update to recommended settings", which would
+  # edit the generated project and be overwritten on the next generation.
+  # Update this value after upgrading Xcode.
+  xcodeVersion: "27.3"
+
+packages:
+  # The Swift package at the repository root. The key is referenced by
+  # `dependencies` below; Xcode finds the product by its name.
+  StorageCouncilCore:
+    path: ..
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    # Apple Silicon only.
+    ARCHS: arm64
+
+targets:
+  StorageCouncil:
+    type: application
+    platform: macOS
+    # Names the product reference and the scheme's buildable; XcodeGen would
+    # otherwise use the target name. Must match PRODUCT_NAME below.
+    productName: Storage Council
+    sources:
+      - path: StorageCouncil
+    dependencies:
+      - package: StorageCouncilCore
+        product: StorageCouncilUI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yabtesfu.StorageCouncil
+        # The bundle name shown in menus and Finder. The module name is pinned
+        # because it would otherwise be derived from the name with the space.
+        PRODUCT_NAME: Storage Council
+        PRODUCT_MODULE_NAME: StorageCouncil
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        # Direct distribution: the scanner needs to read the whole Data
+        # volume, which the App Sandbox does not allow.
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        # The personal team: the OU field of the Apple Development
+        # certificate, not the identifier in the certificate's name.
+        DEVELOPMENT_TEAM: 6U84RZSK2K
+        # Matches the package targets' ApproachableConcurrency feature.
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        DEAD_CODE_STRIPPING: YES
+
+schemes:
+  StorageCouncil:
+    build:
+      targets:
+        StorageCouncil: all
