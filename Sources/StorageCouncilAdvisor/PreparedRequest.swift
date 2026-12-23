@@ -25,6 +25,8 @@ public struct ExcludedItem: Equatable, Sendable {
 
 public enum PrepareError: Error, Equatable, Sendable {
     case cannotSerialize
+    /// More rows than one request carries. The user chooses fewer items; nothing is dropped silently.
+    case tooManyRows(limit: Int)
 }
 
 /// Everything that would be sent, fixed before the user is asked.
@@ -101,6 +103,9 @@ public enum AdvisorInstruction {
 
 /// Turns scan items into the one request the user is asked to confirm.
 public struct RequestPreparer: Sendable {
+    /// The most rows in one request, so that the answer fits in the reply limit.
+    public static let maximumRows = 50
+
     private let home: URL
     private let usersFolder: URL
     private let systemPrivateFolders: [URL]
@@ -155,6 +160,7 @@ public struct RequestPreparer: Sendable {
                 included.append(item)
             }
         }
+        guard rows.count <= Self.maximumRows else { throw .tooManyRows(limit: Self.maximumRows) }
         return try PreparedRequest(
             provider: provider,
             model: model,

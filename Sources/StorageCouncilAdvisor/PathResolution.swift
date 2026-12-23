@@ -111,4 +111,15 @@ enum PathResolution {
         }
         return current
     }
+
+    /// The location as given and with its links resolved, both without the
+    /// Data volume prefix and without repeats.
+    static func forms(of url: URL) -> [[String]] {
+        guard let raw = components(of: url.path(percentEncoded: false)) else { return [] }
+        let lexical = withoutDataVolume(lexical(raw))
+        guard let physical = physical(raw).map(withoutDataVolume),
+              physical != lexical
+        else { return [lexical] }
+        return [lexical, physical]
+    }
 }

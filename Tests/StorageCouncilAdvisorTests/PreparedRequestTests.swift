@@ -169,3 +169,22 @@ extension JSONDecoder {
         return decoder
     }
 }
+
+@Suite("Row limit")
+struct RowLimitTests {
+    func paths(_ count: Int) -> [String] { (0..<count).map { "/private/tmp/advisor-tests-nohome/casey/item\($0)" } }
+
+    @Test("accepts exactly the maximum and refuses one more")
+    func limit() throws {
+        #expect(RequestPreparer.maximumRows == 50)
+        #expect(try Requests.prepare(paths(50)).rows.count == 50)
+        #expect(throws: PrepareError.tooManyRows(limit: 50)) { try Requests.prepare(paths(51)) }
+    }
+
+    @Test("counts rows that will be sent, not the items offered")
+    func excludedItemsDoNotCount() throws {
+        let private1 = (0..<10).map { "/private/tmp/advisor-tests-nohome/casey/Library/Mail/m\($0)" }
+        let request = try Requests.prepare(paths(50) + private1)
+        #expect(request.rows.count == 50 && request.excluded.count == 10)
+    }
+}

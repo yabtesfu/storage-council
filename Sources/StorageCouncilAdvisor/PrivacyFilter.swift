@@ -66,10 +66,10 @@ public struct PrivacyFilter: Sendable {
         systemPrivateFolders: [URL] = [URL(filePath: "/Library/Keychains", directoryHint: .isDirectory)],
         accountNames: [String]? = nil
     ) {
-        let homeForms = Self.forms(of: home).filter { !$0.isEmpty }
-        let usersForms = Self.forms(of: usersFolder).filter { !$0.isEmpty }
+        let homeForms = PathResolution.forms(of: home).filter { !$0.isEmpty }
+        let usersForms = PathResolution.forms(of: usersFolder).filter { !$0.isEmpty }
         let locations = homeForms.flatMap { form in Self.homeRelativeLocations.map { form + $0 } }
-            + systemPrivateFolders.flatMap(Self.forms(of:)).filter { !$0.isEmpty }
+            + systemPrivateFolders.flatMap(PathResolution.forms(of:)).filter { !$0.isEmpty }
 
         var identities = Set(locations.compactMap { Identity(atPath: "/" + $0.joined(separator: "/")) })
         let foldedHomes = homeForms.map { $0.map(PathResolution.folded) }
@@ -89,17 +89,6 @@ public struct PrivacyFilter: Sendable {
         // The home folder's name and the login name can differ, and either reveals the account.
         let names = accountNames ?? (homeForms.compactMap(\.last) + [NSUserName()])
         self.accountNameMatcher = AccountNameMatcher(names: names)
-    }
-
-    /// The location as given and with its links resolved, both without the
-    /// Data volume prefix and without repeats.
-    private static func forms(of url: URL) -> [[String]] {
-        guard let raw = PathResolution.components(of: url.path(percentEncoded: false)) else { return [] }
-        let lexical = PathResolution.withoutDataVolume(PathResolution.lexical(raw))
-        guard let physical = PathResolution.physical(raw).map(PathResolution.withoutDataVolume),
-              physical != lexical
-        else { return [lexical] }
-        return [lexical, physical]
     }
 
     public func assess(path: String) -> PathAssessment {
