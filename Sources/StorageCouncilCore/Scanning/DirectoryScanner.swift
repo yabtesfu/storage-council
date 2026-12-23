@@ -7,25 +7,42 @@ public enum ScanError: Error, Equatable {
 /// Measures a directory tree without reading file contents or changing anything.
 ///
 /// - Symbolic links are counted and never followed, including inside the tree.
-/// - Directories on a different device than the root are not entered.
+/// - Directories that are the root of another volume are not entered. This
+///   checks `isVolume` as well as the device number, because the system and
+///   Data volumes of an APFS volume group report the same `st_dev` (observed on
+///   macOS 27.3), so a device check alone would let a scan of `/` walk into
+///   `/System/Volumes/Data` and count every user file twice.
 /// - A file with several hard links is counted once. Its size is attributed to
 ///   whichever of its directories is merged first, so folder totals for such
 ///   files can differ between scans; the overall total does not.
 /// - Dataless (cloud placeholder) directories are not listed, because listing
 ///   them makes the File Provider download their contents.
 /// - Items that cannot be read are recorded in `ScanResult.issues` and the scan continues.
+/// - Directories in `excludedDirectories` are not entered or measured.
 public struct DirectoryScanner: Sendable {
     public var largestFileLimit: Int
+    /// Directories to skip, with everything inside them. Matched by device and
+    /// inode, so a path through a firmlink or symbolic link still matches: an
+    /// exclusion of `/Users/me/VMs` applies when scanning `/System/Volumes/Data`.
+    /// Paths that do not exist or are not directories are ignored, and the
+    /// scan root itself is always scanned.
+    public var excludedDirectories: [URL]
     /// Directories listed at the same time. File system calls block their
     /// thread, so this also bounds how many cooperative threads a scan occupies.
     public var parallelism: Int
     /// Minimum time between progress reports. A final report is always sent.
     public var progressInterval: Duration
 
-    public init(largestFileLimit: Int = 100, parallelism: Int = 8, progressInterval: Duration = .milliseconds(100)) {
+    public init(
+        largestFileLimit: Int = 100,
+        excludedDirectories: [URL] = [],
+        parallelism: Int = 8,
+        progressInterval: Duration = .milliseconds(100)
+    ) {
         precondition(largestFileLimit > 0, "largestFileLimit must be positive")
         precondition(parallelism > 0, "parallelism must be positive")
         self.largestFileLimit = largestFileLimit
+        self.excludedDirectories = excludedDirectories
         self.parallelism = parallelism
         self.progressInterval = progressInterval
     }
@@ -48,6 +65,7 @@ public struct DirectoryScanner: Sendable {
             throw ScanError.rootIsNotADirectory(root)
         }
         let rootDevice = try Self.status(of: root).st_dev
+        let exclusions = Self.identities(ofDirectories: excludedDirectories)
 
         var accumulator = ScanAccumulator(root: root, largestFileLimit: largestFileLimit)
         var pending = [WorkItem(url: root, index: 0)]
@@ -61,7 +79,7 @@ public struct DirectoryScanner: Sendable {
                 try Task.checkCancellation()
                 while running < parallelism, let item = pending.popLast() {
                     group.addTask {
-                        try Self.list(item, rootDevice: rootDevice, largestFileLimit: largestFileLimit)
+                        try Self.list(item, rootDevice: rootDevice, exclusions: exclusions, largestFileLimit: largestFileLimit)
                     }
                     running += 1
                 }
@@ -84,6 +102,7 @@ public struct DirectoryScanner: Sendable {
     private static let entryKeys: [URLResourceKey] = [
         .isDirectoryKey,
         .isSymbolicLinkKey,
+        .isVolumeKey,
         .fileSizeKey,
         .totalFileAllocatedSizeKey,
         .fileAllocatedSizeKey,
@@ -94,7 +113,12 @@ public struct DirectoryScanner: Sendable {
     private static let cancellationCheckInterval = 1024
 
     /// Lists one directory. Runs in a child task; touches no shared state.
-    private static func list(_ item: WorkItem, rootDevice: dev_t, largestFileLimit: Int) throws -> DirectoryListing {
+    private static func list(
+        _ item: WorkItem,
+        rootDevice: dev_t,
+        exclusions: Set<FileIdentity>,
+        largestFileLimit: Int
+    ) throws -> DirectoryListing {
         try Task.checkCancellation()
         var listing = DirectoryListing(url: item.url, index: item.index)
 
@@ -137,8 +161,10 @@ public struct DirectoryScanner: Sendable {
                     listing.issues.append(ScanIssue(url: entry, kind: ScanIssue.Kind(error)))
                     continue
                 }
-                if info.st_dev != rootDevice {
+                if values.isVolume == true || info.st_dev != rootDevice {
                     listing.mountPoints += 1
+                } else if exclusions.contains(FileIdentity(info)) {
+                    listing.excluded.append(entry)
                 } else if info.st_flags & UInt32(SF_DATALESS) != 0 {
                     listing.issues.append(ScanIssue(url: entry, kind: .skippedDataless))
                 } else {
@@ -158,7 +184,9 @@ public struct DirectoryScanner: Sendable {
             }
             let file = FileEntry(url: entry, logicalSize: logicalSize, allocatedSize: allocatedSize)
             // The inode number identifies a file uniquely only within one
-            // device; that holds because other devices are never entered.
+            // device, and other volumes are never entered. The system and Data
+            // volumes share a device number but use separate inode ranges
+            // (system inodes are above 2^60 on macOS 27.3), so they cannot collide.
             if let linkCount = values.linkCount, linkCount > 1, let inode = values.fileIdentifier {
                 listing.hardLinkedFiles.append(HardLinkedFile(inode: inode, entry: file))
                 continue
@@ -174,6 +202,20 @@ public struct DirectoryScanner: Sendable {
         return listing
     }
 
+    /// Resolves exclusions once per scan. Unlike entries met during traversal,
+    /// an exclusion path is followed through symbolic links, because it names
+    /// the directory the user chose.
+    private static func identities(ofDirectories urls: [URL]) -> Set<FileIdentity> {
+        Set(urls.compactMap { url in
+            var info = stat()
+            let returnCode = url.withUnsafeFileSystemRepresentation { path in
+                path.map { stat($0, &info) } ?? -1
+            }
+            guard returnCode == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+            return FileIdentity(info)
+        })
+    }
+
     /// `lstat` on the item itself, which TN3150 documents as the way to detect
     /// `SF_DATALESS`. Its parent has already been listed, so no intermediate
     /// dataless directory can be materialized by this call.
@@ -186,6 +228,17 @@ public struct DirectoryScanner: Sendable {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         return info
+    }
+}
+
+/// Identifies a file system object independently of the path used to reach it.
+private struct FileIdentity: Hashable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+
+    init(_ info: stat) {
+        device = info.st_dev
+        inode = info.st_ino
     }
 }
 
@@ -212,6 +265,7 @@ private struct DirectoryListing: Sendable {
     var issues: [ScanIssue] = []
     var symbolicLinks = 0
     var mountPoints = 0
+    var excluded: [URL] = []
 }
 
 /// Owned by the coordinating task only, so it needs no synchronization.
@@ -248,6 +302,7 @@ private struct ScanAccumulator {
         result.issues.append(contentsOf: listing.issues)
         result.symbolicLinksSkipped += listing.symbolicLinks
         result.mountPointsSkipped += listing.mountPoints
+        result.excludedDirectories.append(contentsOf: listing.excluded)
 
         return listing.subdirectories.map { subdirectory in
             result.directories.append(DirectoryNode(name: subdirectory.lastPathComponent, parentIndex: listing.index))

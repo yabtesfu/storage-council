@@ -207,6 +207,61 @@ import Testing
         #expect(reportCount < totalDirectories)
     }
 
+    @Test func skipsAnExcludedFolderAndEverythingInIt() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("VMs/disk.img", bytes: 50_000)
+        try fixture.write("VMs/nested/more.img", bytes: 20_000)
+        try fixture.write("Documents/notes.txt", bytes: 3_000)
+
+        let scanner = DirectoryScanner(excludedDirectories: [fixture.url.appending(path: "VMs", directoryHint: .isDirectory)])
+        let result = try await scanner.scan(fixture.url)
+
+        #expect(result.totalLogicalSize == 3_000)
+        #expect(result.excludedDirectories.map(\.lastPathComponent) == ["VMs"])
+        #expect(!result.directories.contains { $0.name == "VMs" || $0.name == "nested" })
+    }
+
+    // A full scan starts at /System/Volumes/Data while users name folders by
+    // their /Users path. A symbolic link from outside the tree reproduces that
+    // situation: a different path to the same directory must still match.
+    @Test func matchesAnExclusionGivenThroughADifferentPath() async throws {
+        let fixture = try TemporaryDirectory()
+        let elsewhere = try TemporaryDirectory()
+        try fixture.write("VMs/disk.img", bytes: 50_000)
+        try fixture.write("Documents/notes.txt", bytes: 3_000)
+        try elsewhere.symlink("alias-to-VMs", pointingTo: fixture.url.appending(path: "VMs", directoryHint: .isDirectory))
+
+        let scanner = DirectoryScanner(excludedDirectories: [elsewhere.url.appending(path: "alias-to-VMs")])
+        let result = try await scanner.scan(fixture.url)
+
+        #expect(result.totalLogicalSize == 3_000)
+        #expect(result.excludedDirectories.count == 1)
+    }
+
+    @Test func ignoresExclusionsThatAreMissingOrNotDirectories() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("a.bin", bytes: 4_000)
+
+        let scanner = DirectoryScanner(excludedDirectories: [
+            fixture.url.appending(path: "does-not-exist", directoryHint: .isDirectory),
+            fixture.url.appending(path: "a.bin"),
+        ])
+        let result = try await scanner.scan(fixture.url)
+
+        #expect(result.totalLogicalSize == 4_000)
+        #expect(result.excludedDirectories.isEmpty)
+    }
+
+    @Test func alwaysScansTheRootEvenIfExcluded() async throws {
+        let fixture = try TemporaryDirectory()
+        try fixture.write("a.bin", bytes: 4_000)
+
+        let result = try await DirectoryScanner(excludedDirectories: [fixture.url]).scan(fixture.url)
+
+        #expect(result.totalLogicalSize == 4_000)
+        #expect(result.excludedDirectories.isEmpty)
+    }
+
     @Test func leavesTheScannedTreeUnchanged() async throws {
         let fixture = try TemporaryDirectory()
         try fixture.write("a.bin", bytes: 10_000)

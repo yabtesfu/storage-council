@@ -36,6 +36,8 @@ public struct ScanIssue: Sendable, Equatable {
 
 public struct ScanResult: Sendable {
     /// The scanned directory, with symbolic links in its own path resolved.
+    /// Foundation also shortens firmlinked paths, so a scan of
+    /// `/System/Volumes/Data/Users` reports its root as `/Users`.
     public let root: URL
     /// Index 0 is the root, and every parent precedes its children.
     public internal(set) var directories: [DirectoryNode]
@@ -45,8 +47,10 @@ public struct ScanResult: Sendable {
     /// Extra hard link names of files whose storage was already counted.
     public internal(set) var hardLinkDuplicatesSkipped = 0
     public internal(set) var symbolicLinksSkipped = 0
-    /// Directories on a different device than the root, which are not entered.
+    /// Roots of other volumes found inside the tree, which are not entered.
     public internal(set) var mountPointsSkipped = 0
+    /// Directories skipped because they matched `DirectoryScanner.excludedDirectories`.
+    public internal(set) var excludedDirectories: [URL] = []
 
     init(root: URL) {
         self.root = root

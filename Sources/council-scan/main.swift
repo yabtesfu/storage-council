@@ -29,7 +29,7 @@ func reportVolumeCapacity() {
     }
 }
 
-func scanAndReport(_ root: URL, parallelism: Int) async {
+func scanAndReport(_ root: URL, parallelism: Int, excluding excludedDirectories: [URL]) async {
     let result: ScanResult
     let clock = ContinuousClock()
     let start = clock.now
@@ -37,7 +37,11 @@ func scanAndReport(_ root: URL, parallelism: Int) async {
     // pipe or file it would leave carriage returns in the output.
     let showProgress = isatty(STDERR_FILENO) == 1
     do {
-        let scanner = DirectoryScanner(largestFileLimit: 10, parallelism: parallelism)
+        let scanner = DirectoryScanner(
+            largestFileLimit: 10,
+            excludedDirectories: excludedDirectories,
+            parallelism: parallelism
+        )
         result = try await scanner.scan(root) { progress in
             guard showProgress else { return }
             let line = "Scanning: \(progress.filesFound) files, \(formatted(progress.allocatedSizeFound)), \(progress.directoriesScanned) folders"
@@ -55,7 +59,10 @@ func scanAndReport(_ root: URL, parallelism: Int) async {
     print("Scanned: \(result.root.path)")
     print("Files: \(result.totalFileCount)  Folders: \(result.directories.count)  Time: \(elapsed)")
     print("Size: \(formatted(result.totalLogicalSize))  On disk: \(formatted(result.totalAllocatedSize)) (\(result.totalAllocatedSize) bytes)")
-    print("Skipped: \(result.hardLinkDuplicatesSkipped) duplicate hard links, \(result.symbolicLinksSkipped) symbolic links, \(result.mountPointsSkipped) other volumes")
+    print("Skipped: \(result.hardLinkDuplicatesSkipped) duplicate hard links, \(result.symbolicLinksSkipped) symbolic links, \(result.mountPointsSkipped) other volumes, \(result.excludedDirectories.count) excluded folders")
+    for excluded in result.excludedDirectories {
+        print("  excluded: \(excluded.path)")
+    }
 
     let topFolders = result.directories.indices
         .filter { result.directories[$0].parentIndex == 0 }
@@ -85,23 +92,40 @@ func scanAndReport(_ root: URL, parallelism: Int) async {
 
 print("council-scan \(CoreInfo.version)")
 
-let usage = "usage: council-scan [--jobs N] [directory]"
-var arguments = Array(CommandLine.arguments.dropFirst())
+let usage = "usage: council-scan [--jobs N] [--exclude DIRECTORY]... [directory]"
 var parallelism = DirectoryScanner().parallelism
-if let flag = arguments.firstIndex(of: "--jobs") {
-    guard flag + 1 < arguments.count, let jobs = Int(arguments[flag + 1]), jobs > 0 else {
-        printError(usage)
-        exit(64)
+var excludedDirectories: [URL] = []
+var positional: [String] = []
+
+var remaining = CommandLine.arguments.dropFirst()[...]
+while let argument = remaining.popFirst() {
+    switch argument {
+    case "--jobs":
+        guard let value = remaining.popFirst(), let jobs = Int(value), jobs > 0 else {
+            printError(usage)
+            exit(64)
+        }
+        parallelism = jobs
+    case "--exclude":
+        guard let value = remaining.popFirst() else {
+            printError(usage)
+            exit(64)
+        }
+        excludedDirectories.append(URL(fileURLWithPath: value, isDirectory: true))
+    default:
+        positional.append(argument)
     }
-    parallelism = jobs
-    arguments.removeSubrange(flag...(flag + 1))
 }
 
-switch arguments.count {
+switch positional.count {
 case 0:
     reportVolumeCapacity()
 case 1:
-    await scanAndReport(URL(fileURLWithPath: arguments[0], isDirectory: true), parallelism: parallelism)
+    await scanAndReport(
+        URL(fileURLWithPath: positional[0], isDirectory: true),
+        parallelism: parallelism,
+        excluding: excludedDirectories
+    )
 default:
     printError(usage)
     exit(64)
