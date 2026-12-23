@@ -83,9 +83,14 @@ func scanAndReport(_ root: URL, parallelism: Int, excluding excludedDirectories:
     }
 
     if !result.issues.isEmpty {
-        print("\nNot measured: \(result.issues.count) items")
+        let countsByKind = Dictionary(grouping: result.issues, by: { "\($0.kind)" }).mapValues(\.count)
+        let summary = countsByKind.sorted { $0.value > $1.value }.map { "\($0.key): \($0.value)" }.joined(separator: ", ")
+        print("\nNot measured: \(result.issues.count) items (\(summary))")
         for issue in result.issues.prefix(10) {
             print("  \(issue.kind)  \(issue.url.path)")
+        }
+        if result.issues.count > 10 {
+            print("  ... and \(result.issues.count - 10) more")
         }
     }
 }
