@@ -48,21 +48,86 @@ private struct Sidebar: View {
                 }
             }
             let unmeasured = model.unmeasured
-            if unmeasured.unreadable > 0 || unmeasured.cloudOnly > 0 {
+            if !unmeasured.isEmpty {
                 Section {
+                    if unmeasured.protectedByMacOS > 0 {
+                        ProtectedItemsRow(count: unmeasured.protectedByMacOS)
+                    }
                     if unmeasured.unreadable > 0 {
                         Label("^[\(unmeasured.unreadable) item](inflect: true) could not be read", systemImage: "exclamationmark.triangle")
-                            .help("macOS did not allow these items to be read, they disappeared during the scan, or reading them failed. Their size is not included.")
+                            .unmeasuredStyle()
+                            .help("File permissions did not allow these items to be read, they disappeared during the scan, or reading them failed. Their size is not included.")
                     }
                     if unmeasured.cloudOnly > 0 {
                         Label("^[\(unmeasured.cloudOnly) iCloud folder](inflect: true) not measured", systemImage: "icloud")
+                            .unmeasuredStyle()
                             .help("These folders are kept in iCloud and not downloaded to this Mac. Listing them would download them, so the scan skips them.")
                     }
                 }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// Explains Full Disk Access after a scan in which macOS refused to read
+/// items. It appears only then because the app cannot tell whether it has
+/// Full Disk Access without reading a protected file.
+private struct ProtectedItemsRow: View {
+    let count: Int
+    @State private var showsExplanation = false
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("^[\(count) item](inflect: true) protected by macOS")
+                    .unmeasuredStyle()
+                Button("About Full Disk Access…") { showsExplanation = true }
+                    .buttonStyle(.link)
+                    .font(.footnote)
+                    .popover(isPresented: $showsExplanation, arrowEdge: .trailing) {
+                        explanation
+                    }
+            }
+        } icon: {
+            Image(systemName: "lock")
+                .unmeasuredStyle()
+        }
+        .help("macOS privacy settings or System Integrity Protection did not allow these items to be read. Their size is not included.")
+    }
+
+    private var explanation: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Full Disk Access")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            // Avoids pronouns that would have to agree with the count.
+            Text("macOS did not allow Storage Council to read ^[\(count) item](inflect: true). Sizes of protected items are not included in the totals.")
+            Text("Full Disk Access lets Storage Council read items kept private by macOS privacy settings. Items protected by System Integrity Protection stay unreadable either way.")
+            Text("To turn on Full Disk Access, open Privacy & Security, choose Full Disk Access and turn on Storage Council. If it is not listed, add it with the + button. If macOS asks, quit and reopen Storage Council. Then scan again. Storage Council never changes this setting itself.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Open Privacy & Security") {
+                    openURL(FullDiskAccess.settingsURL)
+                    showsExplanation = false
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .font(.callout)
+        .padding()
+        .frame(width: 340)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private extension View {
+    /// The quiet style of the lines about items a scan could not measure.
+    /// Applied per line, not to the section, so the Full Disk Access link
+    /// and its popover keep their own colors.
+    func unmeasuredStyle() -> some View {
+        font(.footnote).foregroundStyle(.secondary)
     }
 }
 

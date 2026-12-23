@@ -121,17 +121,38 @@ import Testing
         #expect(model.selectedItems.isEmpty)
     }
 
-    @Test func separatesCloudPlaceholdersFromUnreadableItems() {
+    @Test func separatesProtectedItemsCloudPlaceholdersAndOtherFailures() {
         let url = URL(fileURLWithPath: "/tmp/x")
         let counts = UnmeasuredCounts([
             ScanIssue(url: url, kind: .notPermitted),
+            ScanIssue(url: url, kind: .notPermitted),
+            ScanIssue(url: url, kind: .accessDenied),
             ScanIssue(url: url, kind: .skippedDataless),
             ScanIssue(url: url, kind: .vanished),
             ScanIssue(url: url, kind: .other(domain: "NSPOSIXErrorDomain", code: 5)),
         ])
 
+        #expect(counts.protectedByMacOS == 2)
         #expect(counts.unreadable == 3)
         #expect(counts.cloudOnly == 1)
+    }
+
+    @Test func noIssuesMeansNothingUnmeasured() {
+        let counts = UnmeasuredCounts([])
+
+        #expect(counts == UnmeasuredCounts(protectedByMacOS: 0, unreadable: 0, cloudOnly: 0))
+        #expect(counts.isEmpty)
+    }
+
+    /// The section appears whenever any one group is non-empty, including
+    /// protected items alone.
+    @Test(arguments: [ScanIssue.Kind.notPermitted, .accessDenied, .skippedDataless])
+    func oneIssueOfAnyGroupIsNotEmpty(kind: ScanIssue.Kind) {
+        #expect(!UnmeasuredCounts([ScanIssue(url: URL(fileURLWithPath: "/tmp/x"), kind: kind)]).isEmpty)
+    }
+
+    @Test func fullDiskAccessLinkNamesTheFullDiskAccessPane() {
+        #expect(FullDiskAccess.settingsURL.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
     }
 
     @Test func reportsAFailureForAMissingRoot() async throws {

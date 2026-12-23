@@ -50,8 +50,8 @@ public final class ScanModel {
         result.map(CategoryRow.rows(for:)) ?? []
     }
 
-    /// Unmeasured items of the last result, split by whether the scanner
-    /// skipped them on purpose.
+    /// Unmeasured items of the last result, grouped by what the user can do
+    /// about them.
     public var unmeasured: UnmeasuredCounts {
         UnmeasuredCounts(result?.issues ?? [])
     }
@@ -128,16 +128,44 @@ public final class ScanModel {
 
 /// Items a scan could not measure, grouped by what the user can do about them.
 public struct UnmeasuredCounts: Equatable, Sendable {
-    /// Items macOS refused to read, that vanished, or that failed to read.
+    /// Items macOS refused to read (`EPERM`): privacy settings, which Full
+    /// Disk Access lifts, or System Integrity Protection, which Full Disk
+    /// Access does not lift. The error does not say which.
+    public var protectedByMacOS = 0
+    /// Items denied by Unix permissions, that vanished, or that failed to read.
     public var unreadable = 0
     /// Cloud placeholder folders, skipped because listing them would download them.
     public var cloudOnly = 0
 
+    init(protectedByMacOS: Int, unreadable: Int, cloudOnly: Int) {
+        self.protectedByMacOS = protectedByMacOS
+        self.unreadable = unreadable
+        self.cloudOnly = cloudOnly
+    }
+
     public init(_ issues: [ScanIssue]) {
         for issue in issues {
-            if issue.kind == .skippedDataless { cloudOnly += 1 } else { unreadable += 1 }
+            switch issue.kind {
+            case .notPermitted: protectedByMacOS += 1
+            case .skippedDataless: cloudOnly += 1
+            case .accessDenied, .vanished, .other: unreadable += 1
+            }
         }
     }
+
+    public var isEmpty: Bool {
+        protectedByMacOS == 0 && unreadable == 0 && cloudOnly == 0
+    }
+}
+
+public enum FullDiskAccess {
+    /// The Full Disk Access list in System Settings > Privacy & Security.
+    /// Opening it changes nothing; the user turns access on there. Apple
+    /// documents no URL for this pane: the string relies on the legacy pane ID
+    /// and the `Privacy_AllFiles` anchor, which System Settings declares in
+    /// SecurityPrivacyExtension.appex (verified on macOS 27.3). Check them
+    /// there after an OS update.
+    public static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
 }
 
 /// One category's line in the sidebar.
