@@ -145,6 +145,84 @@ import Testing
         #expect(model.itemRows.map(\.name) == ["a.mp4", "b.mp4", "c.mp4"])
     }
 
+    @Test func showsBuiltInRisksAndSumsThemPerCategory() async throws {
+        let fixture = try Fixture()
+        try fixture.write("keep.mp4", bytes: 30_000)
+        try fixture.write("cache.mp4", bytes: 20_000)
+        try fixture.write("other.mp4", bytes: 10_000)
+        let advisor = AdvisorModel(engine: FakeAdviceEngine(rules: ["keep.mp4": .high, "cache.mp4": .low]),
+                                   keyStore: FakeKeyStore(), preferencesStore: InMemoryPreferences())
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]), advisor: advisor)
+
+        await model.scan()
+
+        #expect(model.itemRows.map(\.risk) == [.high, .low, nil])
+        let summary = model.riskSummary
+        #expect(summary.bytes[.high, default: 0] > 0)
+        #expect(summary.bytes[.low, default: 0] > 0)
+        #expect(summary.bytes[.medium] == nil)
+        #expect(summary.notJudged > 0)
+        #expect(summary.total == model.itemRows.map(\.size).reduce(0, +))
+
+        // The first click sorts ascending, which puts the highest risk first.
+        model.itemSortOrder = [KeyPathComparator(\ItemRow.riskRank)]
+        #expect(model.itemRows.map(\.name) == ["keep.mp4", "cache.mp4", "other.mp4"])
+        model.itemSortOrder = [KeyPathComparator(\ItemRow.riskRank, order: .reverse)]
+        #expect(model.itemRows.map(\.name) == ["other.mp4", "cache.mp4", "keep.mp4"])
+    }
+
+    @Test func aHigherAnswerRaisesTheShownRiskAndResorts() async throws {
+        let fixture = try Fixture()
+        try fixture.write("cache.mp4", bytes: 20_000)
+        try fixture.write("keep.mp4", bytes: 10_000)
+        let advisor = AdvisorModel(engine: FakeAdviceEngine(rules: ["cache.mp4": .low, "keep.mp4": .medium], answers: ["cache.mp4": .high]),
+                                   keyStore: FakeKeyStore(saved: [.anthropic]), preferencesStore: InMemoryPreferences())
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]), advisor: advisor)
+        await model.scan()
+        model.itemSortOrder = [KeyPathComparator(\ItemRow.riskRank)]
+        #expect(model.itemRows.map(\.name) == ["keep.mp4", "cache.mp4"])
+
+        advisor.prepareRequest(for: model.itemRows.map { $0.subject(categoryName: "Videos") })
+        advisor.sendPending()
+        try await waitUntil { advisor.pendingRequest == nil }
+
+        #expect(model.itemRows.map(\.name) == ["cache.mp4", "keep.mp4"])
+        #expect(model.itemRows.first?.risk == .high)
+        #expect(advisor.advice[model.itemRows[0].id]?.sourcesDisagree == true)
+    }
+
+    @Test func aChangedItemDoesNotKeepAnOldAnswersRisk() async throws {
+        let fixture = try Fixture()
+        try fixture.write("download.mp4", bytes: 20_000)
+        let advisor = AdvisorModel(engine: FakeAdviceEngine(answers: ["download.mp4": .low]),
+                                   keyStore: FakeKeyStore(saved: [.anthropic]), preferencesStore: InMemoryPreferences())
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]), advisor: advisor)
+        await model.scan()
+        advisor.prepareRequest(for: model.itemRows.map { $0.subject(categoryName: "Videos") })
+        advisor.sendPending()
+        try await waitUntil { advisor.pendingRequest == nil }
+        #expect(model.itemRows.map(\.risk) == [.low])
+
+        await model.scan()
+        #expect(model.itemRows.map(\.risk) == [.low])
+
+        // A different file at the same path.
+        try fixture.write("download.mp4", bytes: 90_000)
+        await model.scan()
+        #expect(model.itemRows.map(\.risk) == [nil])
+    }
+
+    @Test func noAdvisorMeansNoRisks() async throws {
+        let fixture = try Fixture()
+        try fixture.write("a.mp4", bytes: 10_000)
+        let model = ScanModel(root: fixture.url, scanner: scanner(labelling: fixture, [:]))
+
+        await model.scan()
+
+        #expect(model.itemRows.map(\.risk) == [nil])
+        #expect(!model.riskSummary.hasJudgedItems)
+    }
+
     @Test func clearsTheItemSelectionWhenTheCategoryChanges() {
         let model = ScanModel()
         model.selectedCategory = .videos

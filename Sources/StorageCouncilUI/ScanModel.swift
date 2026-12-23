@@ -43,6 +43,10 @@ public final class ScanModel {
     /// The same rows in the scanner's order, built once per category and
     /// result so that a new sort order only sorts.
     private var listedRows: [ItemRow] = []
+    /// Sizes of the listed rows by the risk the advisor shows.
+    private(set) var riskSummary = RiskSummary()
+    /// `nil` until the advisor is connected; the table then has no risk column.
+    public let advisor: AdvisorModel?
 
     public let root: URL
     private let scanner: DirectoryScanner
@@ -55,10 +59,13 @@ public final class ScanModel {
     /// scan of `/` would reach the same files through firmlinks.
     public init(
         root: URL = URL(fileURLWithPath: "/System/Volumes/Data", isDirectory: true),
-        scanner: DirectoryScanner = DirectoryScanner()
+        scanner: DirectoryScanner = DirectoryScanner(),
+        advisor: AdvisorModel? = nil
     ) {
         self.root = root
         self.scanner = scanner
+        self.advisor = advisor
+        advisor?.onAdviceChange = { [weak self] in self?.listItems() }
     }
 
     public var isScanning: Bool { phase == .scanning }
@@ -173,12 +180,26 @@ public final class ScanModel {
     private func replaceResult(with scanned: ScanResult) {
         let previous = result
         result = scanned
+        advisor?.resultReplaced()
         Task.detached(priority: .utility) { withExtendedLifetime(previous) {} }
     }
 
     private func listItems() {
-        listedRows = (selectedCategory.flatMap { result?.largestItems[$0] } ?? []).map(ItemRow.init)
+        let items = selectedCategory.flatMap { result?.largestItems[$0] } ?? []
+        if let advisor, let category = selectedCategory {
+            advisor.checkBuiltIn(items.map { ItemRow.subject(for: $0, categoryName: category.title) })
+        }
+        listedRows = items.map { ItemRow($0, risk: advisor?.advice[$0.url]?.shown?.risk) }
         itemRows = ItemRow.sorted(listedRows, by: itemSortOrder)
+        var summary = RiskSummary()
+        for row in listedRows {
+            if let risk = row.risk {
+                summary.bytes[risk, default: 0] += row.size
+            } else {
+                summary.notJudged += row.size
+            }
+        }
+        riskSummary = summary
     }
 }
 
@@ -232,6 +253,11 @@ struct ItemRow: Identifiable {
     /// The parent folder, with the home folder written as `~`.
     let location: String
     let size: Int64
+    /// The risk the advisor shows, if any.
+    let risk: AdviceRisk?
+    /// 0 for high, then medium, low impact, and rows without a verdict last,
+    /// so the column's first click, which sorts ascending, puts high first.
+    let riskRank: Int
     // Bridged once here: comparing Swift strings with
     // `localizedStandardCompare` bridges both sides on every comparison,
     // which made a sort of 100,000 names about seven times slower.
@@ -241,10 +267,16 @@ struct ItemRow: Identifiable {
     var id: URL { item.url }
 
     init(_ item: CategoryItem) {
+        self.init(item, risk: nil)
+    }
+
+    init(_ item: CategoryItem, risk: AdviceRisk?) {
         self.item = item
         name = item.url.lastPathComponent
         location = (item.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
         size = item.size.allocatedSize
+        self.risk = risk
+        riskRank = risk.map { AdviceRisk.high.rawValue - $0.rawValue } ?? AdviceRisk.allCases.count
         nameKey = NSString(string: name)
         locationKey = NSString(string: location)
     }
@@ -286,6 +318,9 @@ struct ItemRow: Identifiable {
         if comparator == KeyPathComparator(\ItemRow.size, order: order) {
             return { $0.size < $1.size ? .orderedAscending : $0.size > $1.size ? .orderedDescending : .orderedSame }
         }
+        if comparator == KeyPathComparator(\ItemRow.riskRank, order: order) {
+            return { $0.riskRank < $1.riskRank ? .orderedAscending : $0.riskRank > $1.riskRank ? .orderedDescending : .orderedSame }
+        }
         if comparator == KeyPathComparator(\ItemRow.name, comparator: String.StandardComparator.localizedStandard, order: order) {
             return { $0.nameKey.localizedStandardCompare($1.nameKey as String) }
         }
@@ -293,6 +328,10 @@ struct ItemRow: Identifiable {
             return { $0.locationKey.localizedStandardCompare($1.locationKey as String) }
         }
         return nil
+    }
+
+    static func subject(for item: CategoryItem, categoryName: String) -> AdviceSubject {
+        AdviceSubject(url: item.url, isFolder: item.kind == .folder, sizeBytes: item.size.allocatedSize, categoryName: categoryName)
     }
 }
 

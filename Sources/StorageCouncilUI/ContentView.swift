@@ -4,6 +4,7 @@ import SwiftUI
 
 public struct ContentView: View {
     @Bindable var model: ScanModel
+    @State private var showsAdvice = true
 
     public init(model: ScanModel) {
         self.model = model
@@ -15,6 +16,11 @@ public struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
             Detail(model: model)
+                .inspector(isPresented: model.advisor == nil ? .constant(false) : $showsAdvice) {
+                    if let advisor = model.advisor {
+                        SelectionInspector(model: model, advisor: advisor)
+                    }
+                }
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -26,8 +32,56 @@ public struct ContentView: View {
                         .help("Measure the files on this Mac. Scanning only reads file information.")
                 }
             }
+            if model.advisor != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(showsAdvice ? "Hide Advice" : "Show Advice", systemImage: "sidebar.trailing") { showsAdvice.toggle() }
+                        .help("Show or hide what the selected items are and what removing them would cost.")
+                }
+            }
         }
-        .task { await model.refreshCapacity() }
+        .modifier(AdvisorPresentation(advisor: model.advisor))
+        .task {
+            model.advisor?.refreshKeyStatus()
+            await model.refreshCapacity()
+        }
+    }
+}
+
+/// Reads the selection in its own body, so a selection change redraws the
+/// inspector and not the whole window.
+private struct SelectionInspector: View {
+    let model: ScanModel
+    let advisor: AdvisorModel
+
+    var body: some View {
+        AdviceInspector(
+            advisor: advisor,
+            rows: model.itemRows.filter { model.selectedItems.contains($0.id) },
+            categoryName: model.selectedCategory?.title ?? "")
+    }
+}
+
+/// The confirmation sheet and the alert for a request that could not be prepared.
+private struct AdvisorPresentation: ViewModifier {
+    let advisor: AdvisorModel?
+
+    func body(content: Content) -> some View {
+        if let advisor {
+            content
+                .sheet(item: Binding(get: { advisor.pendingRequest }, set: { if $0 == nil { advisor.cancelRequest() } })) { request in
+                    SendConfirmationSheet(advisor: advisor, request: request)
+                }
+                .alert(
+                    "The request was not prepared",
+                    isPresented: Binding(get: { advisor.prepareFailure != nil }, set: { if !$0 { advisor.prepareFailure = nil } })
+                ) {
+                    Button("OK") {}
+                } message: {
+                    Text(advisor.prepareFailure ?? "")
+                }
+        } else {
+            content
+        }
     }
 }
 
@@ -211,7 +265,8 @@ private struct Detail: View {
                             .padding(.top, 8)
                     }
                     if let category = model.selectedCategory {
-                        CategoryDetail(category: category, result: result, rows: model.itemRows, selection: $model.selectedItems, sortOrder: $model.itemSortOrder)
+                        CategoryDetail(category: category, result: result, rows: model.itemRows, selection: $model.selectedItems, sortOrder: $model.itemSortOrder,
+                                       advisor: model.advisor, riskSummary: model.riskSummary)
                     } else {
                         ContentUnavailableView("Select a type", systemImage: "sidebar.left")
                     }
@@ -260,6 +315,9 @@ struct CategoryDetail: View {
     let rows: [ItemRow]
     @Binding var selection: Set<URL>
     @Binding var sortOrder: [KeyPathComparator<ItemRow>]
+    /// `nil` hides the risk column and the summary.
+    var advisor: AdvisorModel? = nil
+    var riskSummary = RiskSummary()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -278,6 +336,11 @@ struct CategoryDetail: View {
                 // wrapped text into a window taller than the screen.
                 Text(category.explanation)
                     .foregroundStyle(.secondary)
+                if advisor != nil, riskSummary.hasJudgedItems {
+                    RiskSummaryBar(summary: riskSummary)
+                        .padding(.top, 6)
+                        .help("Sizes of the items listed below, by the risk of removing them. No group is safe to remove as a whole.")
+                }
             }
             .padding()
 
@@ -292,6 +355,12 @@ struct CategoryDetail: View {
                             .accessibilityHidden(true)
                     }
                     .help(row.item.url.path)
+                }
+                if let advisor {
+                    TableColumn("Risk if Removed", value: \.riskRank) { row in
+                        RiskBadge(risk: row.risk, highlighted: advisor.justAnswered.contains(row.id))
+                    }
+                    .width(min: 96, ideal: 116, max: 150)
                 }
                 TableColumn("Size", value: \.size) { row in
                     Text(formatted(row.size)).monospacedDigit()

@@ -45,34 +45,6 @@ struct ScreenStateRenderingTests {
     }
 
     private func render(_ view: some View, as name: String) throws {
-        _ = NSApplication.shared
-        for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 520), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
-            // Swift owns the window; closing must not release it a second time.
-            window.isReleasedWhenClosed = false
-            defer { window.close() }
-            window.appearance = NSAppearance(named: appearance)
-            let host = NSHostingView(rootView: view.frame(width: 900, height: 520))
-            window.contentView = host
-            host.layoutSubtreeIfNeeded()
-            // Lets SwiftUI finish its first update before drawing.
-            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
-            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            // Offscreen drawing leaves out the window background, so paint it
-            // underneath in the same appearance.
-            let canvas = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: bitmap.pixelsWide, pixelsHigh: bitmap.pixelsHigh, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-            canvas.size = bitmap.size
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: canvas)
-            window.appearance?.performAsCurrentDrawingAppearance {
-                NSColor.windowBackgroundColor.setFill()
-                NSRect(origin: .zero, size: bitmap.size).fill()
-            }
-            bitmap.draw(in: NSRect(origin: .zero, size: bitmap.size), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            NSGraphicsContext.restoreGraphicsState()
-            let png = try #require(canvas.representation(using: .png, properties: [:]))
-            try png.write(to: output.appending(path: "\(name)-\(suffix).png"))
-        }
+        try renderPNG(view, size: CGSize(width: 900, height: 520), to: output, as: name)
     }
 }

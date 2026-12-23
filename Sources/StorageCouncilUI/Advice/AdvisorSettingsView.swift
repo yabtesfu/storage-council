@@ -1,0 +1,110 @@
+import SwiftUI
+
+/// Settings for the AI providers: which one to ask, its model, and its API key.
+public struct AdvisorSettingsView: View {
+    @Bindable var advisor: AdvisorModel
+
+    public init(advisor: AdvisorModel) {
+        self.advisor = advisor
+    }
+
+    public var body: some View {
+        Form {
+            Section {
+                Picker("Ask", selection: $advisor.preferences.provider) {
+                    ForEach(advisor.providers) { provider in
+                        Text(provider.name).tag(provider.id)
+                    }
+                }
+            } footer: {
+                Text("Built-in rules judge items on this Mac without a network. A provider is asked only when you press Ask, and only after you confirm exactly what will be sent.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(advisor.providers) { provider in
+                ProviderSection(advisor: advisor, provider: provider)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear { advisor.refreshKeyStatus() }
+    }
+}
+
+private struct ProviderSection: View {
+    @Bindable var advisor: AdvisorModel
+    let provider: AdviceProvider
+    // The pasted key lives only in this field until it is saved, then it is cleared.
+    @State private var keyText = ""
+    @State private var saveFailure: String?
+    @State private var confirmsRemoval = false
+
+    private var status: AdvisorModel.KeyStatus { advisor.keyStatus[provider.id] ?? .unknown }
+
+    private var modelBinding: Binding<String> {
+        Binding(
+            get: { advisor.preferences.models[provider.id] ?? "" },
+            set: { advisor.preferences.models[provider.id] = $0.isEmpty ? nil : $0 })
+    }
+
+    var body: some View {
+        Section {
+            LabeledContent("API key") {
+                StatusLabel(status: status)
+            }
+            SecureField(status == .saved ? "Replace key" : "New key", text: $keyText, prompt: Text("Paste the key here"))
+                .textContentType(.password)
+                .accessibilityLabel("\(provider.name) API key")
+                .onSubmit(save)
+            if let saveFailure {
+                Label(saveFailure, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+                    .font(.callout)
+            }
+            HStack {
+                if status == .saved {
+                    Button("Remove Key…", role: .destructive) { confirmsRemoval = true }
+                        .confirmationDialog("Remove the \(provider.name) API key from this Mac?", isPresented: $confirmsRemoval) {
+                            Button("Remove Key", role: .destructive) { advisor.deleteKey(for: provider.id) }
+                        } message: {
+                            Text("Storage Council can no longer ask \(provider.name) until you add a key again. The key itself stays valid with \(provider.name).")
+                        }
+                }
+                Spacer()
+                Button("Save Key", action: save)
+                    .disabled(keyText.isEmpty)
+            }
+            TextField("Model", text: modelBinding, prompt: Text(provider.defaultModel))
+                .accessibilityLabel("\(provider.name) model")
+                .help("Leave empty to use \(provider.defaultModel). The confirmation sheet always shows the model that will be used.")
+        } header: {
+            Text(provider.name)
+        } footer: {
+            Text("The key is stored in your Mac's Keychain and is sent only to \(provider.name), with requests you confirm. It is never shown again.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func save() {
+        guard !keyText.isEmpty else { return }
+        saveFailure = advisor.saveKey(keyText, for: provider.id)
+        keyText = ""
+    }
+}
+
+private struct StatusLabel: View {
+    let status: AdvisorModel.KeyStatus
+
+    var body: some View {
+        switch status {
+        case .unknown:
+            ProgressView().controlSize(.small).accessibilityLabel("Checking for a saved key")
+        case .saved:
+            Label("Saved in the Keychain", systemImage: "key.fill").foregroundStyle(.green)
+        case .missing:
+            Label("Not added", systemImage: "key").foregroundStyle(.secondary)
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+        }
+    }
+}

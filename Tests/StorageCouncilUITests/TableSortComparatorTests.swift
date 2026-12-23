@@ -12,7 +12,9 @@ import Testing
 /// server, as `swift test` on this Mac has.
 @MainActor
 @Suite struct TableSortComparatorTests {
-    @Test func everyColumnSortTakesTheFastPath() throws {
+    /// Without an advisor the table has no risk column.
+    @Test(arguments: [false, true])
+    func everyColumnSortTakesTheFastPath(withAdvisor: Bool) throws {
         let items = [
             Self.item("/data/b/two.mp4", bytes: 200),
             Self.item("/data/a/one.mp4", bytes: 100),
@@ -31,7 +33,10 @@ import Testing
             result: result,
             rows: items.map(ItemRow.init),
             selection: .constant([]),
-            sortOrder: Binding(get: { recorder.order }, set: { recorder.record($0) })
+            sortOrder: Binding(get: { recorder.order }, set: { recorder.record($0) }),
+            advisor: withAdvisor
+                ? AdvisorModel(engine: FakeAdviceEngine(), keyStore: FakeKeyStore(), preferencesStore: InMemoryPreferences())
+                : nil
         )
         let host = NSHostingView(rootView: detail.frame(width: 700, height: 400))
         window.contentView = host
@@ -50,16 +55,19 @@ import Testing
             }
         }
 
-        #expect(sorted == 6)
+        let columns: [PartialKeyPath<ItemRow>] = withAdvisor
+            ? [\ItemRow.riskRank, \ItemRow.size, \ItemRow.name, \ItemRow.location]
+            : [\ItemRow.size, \ItemRow.name, \ItemRow.location]
+        #expect(sorted == columns.count * 2)
         #expect(!recorder.writes.isEmpty)
         for order in recorder.writes {
             for comparator in order {
                 #expect(ItemRow.directComparison(for: comparator) != nil, "Slow path for \(comparator)")
             }
         }
-        // Both directions of all three columns reached the binding.
+        // Both directions of every column reached the binding.
         let firsts = recorder.writes.compactMap(\.first)
-        for column in [\ItemRow.size as PartialKeyPath<ItemRow>, \ItemRow.name, \ItemRow.location] {
+        for column in columns {
             #expect(Set(firsts.filter { $0.keyPath == column }.map { $0.order == .forward }) == [true, false])
         }
     }

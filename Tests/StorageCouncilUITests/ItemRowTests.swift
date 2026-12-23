@@ -44,11 +44,13 @@ import Testing
         let items = names.enumerated().map { index, name in
             Self.item("/data/\(names[(index + 3) % names.count])/\(name)", bytes: Int64(index % 4))
         }
-        let unsorted = items.map(ItemRow.init)
+        let risks: [AdviceRisk?] = [nil, .low, .medium, .high]
+        let unsorted = items.enumerated().map { index, item in ItemRow(item, risk: risks[index % risks.count]) }
         let orders: [[KeyPathComparator<ItemRow>]] = [
             [KeyPathComparator(\.name, comparator: String.StandardComparator.localizedStandard, order: order)],
             [KeyPathComparator(\.location, comparator: String.StandardComparator.localizedStandard, order: order)],
             [KeyPathComparator(\.size, order: order)],
+            [KeyPathComparator(\.riskRank, order: order), KeyPathComparator(\.size, order: .reverse)],
             [KeyPathComparator(\.size, order: order), KeyPathComparator(\.name, comparator: String.StandardComparator.localizedStandard, order: .reverse)],
             // Not one of the table's comparators: sorted by its own comparison.
             [KeyPathComparator(\.name, comparator: String.StandardComparator.lexical, order: order)],
@@ -64,6 +66,7 @@ import Testing
     @Test(arguments: [SortOrder.forward, .reverse])
     func comparesDirectlyOnlyForTheTablesComparators(order: SortOrder) {
         #expect(ItemRow.directComparison(for: KeyPathComparator(\.size, order: order)) != nil)
+        #expect(ItemRow.directComparison(for: KeyPathComparator(\.riskRank, order: order)) != nil)
         #expect(ItemRow.directComparison(for: KeyPathComparator(\.name, comparator: String.StandardComparator.localizedStandard, order: order)) != nil)
         #expect(ItemRow.directComparison(for: KeyPathComparator(\.location, comparator: String.StandardComparator.localizedStandard, order: order)) != nil)
         #expect(ItemRow.directComparison(for: KeyPathComparator(\.name, comparator: String.StandardComparator.lexical, order: order)) == nil)
