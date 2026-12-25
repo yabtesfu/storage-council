@@ -38,7 +38,7 @@ let package = Package(
         ),
         .target(
             name: "StorageCouncilUI",
-            dependencies: ["StorageCouncilCore", "StorageCouncilCleanup", "StorageCouncilAlerts"],
+            dependencies: ["StorageCouncilCore", "StorageCouncilCleanup", "StorageCouncilAlerts", "StorageCouncilAdvisor"],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
@@ -71,7 +71,7 @@ let package = Package(
         ),
         .testTarget(
             name: "StorageCouncilUITests",
-            dependencies: ["StorageCouncilUI", "StorageCouncilCore", "StorageCouncilCleanup", "StorageCouncilAlerts"],
+            dependencies: ["StorageCouncilUI", "StorageCouncilCore", "StorageCouncilCleanup", "StorageCouncilAlerts", "StorageCouncilAdvisor"],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ],
