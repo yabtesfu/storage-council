@@ -17,6 +17,23 @@ public protocol ProviderClient: Sendable {
     func answerText(from response: HTTPResponse) throws(AdvisorError) -> String
 }
 
+/// How long a reply may take and how long it may be. Slow models that reason
+/// before answering (Claude Fable, OpenAI reasoning models) can spend minutes
+/// and many thousand tokens on a request before the first byte of the reply,
+/// because the request is not streamed. Reasoning tokens count against the
+/// token limit, so it is generous.
+enum ReplyBudget {
+    /// Seconds without a reply before the request is given up. The reply
+    /// arrives in one piece, so this covers the whole wait.
+    static let timeout: TimeInterval = 600
+
+    /// About 400 tokens a row for the answer and any reasoning, with a floor
+    /// for a request of one row, up to the cap.
+    static func tokens(rows: Int) -> Int {
+        min(32_000, 4_000 + 400 * rows)
+    }
+}
+
 extension ProviderClient {
     /// Failures every provider reports with the same statuses. Passes on 2xx.
     func checkStatus(_ response: HTTPResponse) throws(AdvisorError) {

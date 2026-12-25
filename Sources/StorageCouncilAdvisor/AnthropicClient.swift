@@ -12,7 +12,7 @@ public struct AnthropicClient: ProviderClient {
     static let endpoint = URL(string: "https://api.anthropic.com/v1/messages")!
     /// The API version header. It selects the request and reply format.
     static let apiVersion = "2026-10-21"
-    static let timeout: TimeInterval = 120
+    static let timeout = ReplyBudget.timeout
 
     public init() {}
 
@@ -37,11 +37,8 @@ public struct AnthropicClient: ProviderClient {
         }
     }
 
-    /// Room for the reply: about 200 tokens a row for the answer and any
-    /// reasoning, since reasoning tokens count against the limit.
-    static func maxTokens(rows: Int) -> Int {
-        min(16_000, 2_000 + 200 * rows)
-    }
+    /// Room for the reply, including thinking, which counts against the limit.
+    static func maxTokens(rows: Int) -> Int { ReplyBudget.tokens(rows: rows) }
 
     func structuredBody(for request: PreparedRequest) -> Body {
         Body(

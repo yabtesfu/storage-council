@@ -27,7 +27,7 @@ struct ProviderClientTests {
         #expect(messages[0]["content"] as? String == request.serializedRows)
         let config = try #require(object["output_config"] as? [String: Any])
         #expect(Set(config.keys) == ["effort"] && config["effort"] as? String == "low")
-        #expect(object["max_tokens"] as? Int == 2_400)
+        #expect(object["max_tokens"] as? Int == 4_800)
         for forbidden in ["temperature", "top_p", "top_k", "thinking"] { #expect(object[forbidden] == nil) }
     }
 
@@ -35,12 +35,14 @@ struct ProviderClientTests {
     func openAIBody() throws {
         let request = try Requests.prepare(paths, provider: .openAI, model: "gpt-test")
         let object = try json(OpenAIClient().body(for: request))
-        #expect(Set(object.keys) == ["model", "instructions", "input", "max_output_tokens", "store"])
+        #expect(Set(object.keys) == ["model", "instructions", "input", "max_output_tokens", "reasoning", "store"])
+        let reasoning = try #require(object["reasoning"] as? [String: Any])
+        #expect(Set(reasoning.keys) == ["effort"] && reasoning["effort"] as? String == "low")
         #expect(object["model"] as? String == "gpt-test")
         #expect(object["instructions"] as? String == request.instruction)
         #expect(object["input"] as? String == request.serializedRows)
         #expect(object["store"] as? Bool == false)
-        #expect(object["max_output_tokens"] as? Int == 2_400)
+        #expect(object["max_output_tokens"] as? Int == 4_800)
     }
 
     @Test("a body holds no category name and no field the sheet did not show", arguments: ProviderID.allCases)
@@ -80,13 +82,24 @@ struct ProviderClientTests {
 
     @Test("the reply limit grows with the rows and stops at its cap")
     func replyLimit() {
-        #expect(AnthropicClient.maxTokens(rows: 1) == 2_200)
-        #expect(AnthropicClient.maxTokens(rows: 50) == 12_000)
-        #expect(AnthropicClient.maxTokens(rows: 1_000) == 16_000)
-        #expect(OpenAIClient.maxOutputTokens(rows: 50) == 12_000)
+        #expect(AnthropicClient.maxTokens(rows: 1) == 4_400)
+        #expect(AnthropicClient.maxTokens(rows: 50) == 24_000)
+        #expect(AnthropicClient.maxTokens(rows: 1_000) == 32_000)
+        #expect(OpenAIClient.maxOutputTokens(rows: 1) == 4_400)
+        #expect(OpenAIClient.maxOutputTokens(rows: 50) == 24_000)
+        #expect(OpenAIClient.maxOutputTokens(rows: 1_000) == 32_000)
+        // Rows beyond the request limit cannot be sent, so the largest real request fits under the cap.
+        #expect(AnthropicClient.maxTokens(rows: RequestPreparer.maximumRows) < 32_000)
     }
 
     // MARK: HTTP requests
+
+    @Test("a slow model has ten minutes to reply, on both providers")
+    func timeouts() throws {
+        let request = try Requests.prepare(paths)
+        #expect(try AnthropicClient().httpRequest(for: request, key: Sentinel.key).timeout == 600)
+        #expect(try OpenAIClient().httpRequest(for: request, key: Sentinel.key).timeout == 600)
+    }
 
     @Test("the Anthropic request goes to the documented endpoint with the key in x-api-key only")
     func anthropicHTTP() throws {

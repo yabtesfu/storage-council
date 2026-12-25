@@ -4,13 +4,17 @@ import Foundation
 /// Request and reply shapes follow OpenAI's API reference, checked 2026-12-23
 /// through a summarizing fetch, so the exact field names are worth one live check.
 ///
+/// `reasoning.effort` is `low`: the task is a short judgement per row. A model
+/// that takes no reasoning setting would reject the request, which surfaces as
+/// an HTTP error; the setting has not been tried against a live key.
+///
 /// `store: false` asks OpenAI not to keep the response for later retrieval.
 /// OpenAI still keeps API requests for abuse monitoring for up to 30 days.
 public struct OpenAIClient: ProviderClient {
     public let provider = ProviderID.openAI
 
     static let endpoint = URL(string: "https://api.openai.com/v1/responses")!
-    static let timeout: TimeInterval = 120
+    static let timeout = ReplyBudget.timeout
 
     public init() {}
 
@@ -18,19 +22,21 @@ public struct OpenAIClient: ProviderClient {
         let model: String
         let instructions: String
         let input: String
+        struct Reasoning: Encodable, Equatable {
+            let effort: String
+        }
         let maxOutputTokens: Int
+        let reasoning: Reasoning
         let store: Bool
 
         enum CodingKeys: String, CodingKey {
-            case model, instructions, input, store
+            case model, instructions, input, reasoning, store
             case maxOutputTokens = "max_output_tokens"
         }
     }
 
     /// The limit counts reasoning tokens too, so it leaves room as the Anthropic client does.
-    static func maxOutputTokens(rows: Int) -> Int {
-        min(16_000, 2_000 + 200 * rows)
-    }
+    static func maxOutputTokens(rows: Int) -> Int { ReplyBudget.tokens(rows: rows) }
 
     func structuredBody(for request: PreparedRequest) -> Body {
         Body(
@@ -38,6 +44,7 @@ public struct OpenAIClient: ProviderClient {
             instructions: request.instruction,
             input: request.serializedRows,
             maxOutputTokens: Self.maxOutputTokens(rows: request.rows.count),
+            reasoning: .init(effort: "low"),
             store: false
         )
     }
