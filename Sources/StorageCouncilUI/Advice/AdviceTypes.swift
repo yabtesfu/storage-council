@@ -281,7 +281,7 @@ public protocol AdviceKeyStore: Sendable {
 /// The provider and model choices, kept between launches.
 public struct AdvicePreferences: Equatable, Sendable {
     public var provider: AdviceProviderID = .anthropic
-    /// Models the user typed, by provider. A missing entry means the default.
+    /// Models the user chose or typed, by provider. A missing entry means the default.
     public var models: [AdviceProviderID: String] = [:]
 
     public init() {}

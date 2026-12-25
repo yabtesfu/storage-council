@@ -140,8 +140,24 @@ struct AdvisorScreenRenderingTests {
     }
 
     @Test func settings() async throws {
-        let keys = FakeKeyStore(saved: [.anthropic])
-        try renderPNG(AdvisorSettingsView(advisor: await advisor(keys: keys)), size: CGSize(width: 520, height: 560), to: output, as: "settings")
+        try renderPNG(AdvisorSettingsView(advisor: await settingsAdvisor()), size: CGSize(width: 520, height: 720), to: output, as: "settings")
+    }
+
+    @Test func settingsWithChosenAndTypedModels() async throws {
+        let model = await settingsAdvisor()
+        model.preferences.models = [.anthropic: "claude-fable-5-2", .openAI: "a-model-the-list-does-not-know"]
+        try renderPNG(AdvisorSettingsView(advisor: model), size: CGSize(width: 520, height: 760), to: output, as: "settings-models")
+    }
+
+    /// With the app's real default models, so the menus show their names and prices.
+    private func settingsAdvisor() async -> AdvisorModel {
+        let engine = FakeAdviceEngine(providers: [
+            AdviceProvider(id: .anthropic, name: "Anthropic Claude", defaultModel: "claude-haiku-5-5"),
+            AdviceProvider(id: .openAI, name: "OpenAI", defaultModel: "gpt-6-luna"),
+        ])
+        let model = AdvisorModel(engine: engine, keyStore: FakeKeyStore(saved: [.anthropic]), preferencesStore: InMemoryPreferences())
+        await model.refreshKeyStatus()
+        return model
     }
 
     private static func item(_ path: String, gigabytes: Int64, folder: Bool = false) -> CategoryItem {

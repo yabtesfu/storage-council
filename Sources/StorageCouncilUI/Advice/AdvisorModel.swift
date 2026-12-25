@@ -53,6 +53,11 @@ public final class AdvisorModel {
         didSet { if preferences != oldValue { preferencesStore.save(preferences) } }
     }
 
+    /// Providers whose model the user is typing. Without it the menu would
+    /// jump back, and the field vanish, whenever the text is empty or passes
+    /// through a listed model's ID.
+    private var typesModel: Set<AdviceProviderID> = []
+
     /// Called after advice changes, so the table can show and sort the new risks.
     var onAdviceChange: (() -> Void)?
 
@@ -92,6 +97,32 @@ public final class AdvisorModel {
     public func model(for provider: AdviceProvider) -> String {
         let typed = preferences.models[provider.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return typed.isEmpty ? provider.defaultModel : typed
+    }
+
+    /// A model the menu does not list is shown as "Other…" with its text, never replaced.
+    func modelChoice(for provider: AdviceProvider) -> AdviceModelChoice {
+        let current = model(for: provider)
+        guard !typesModel.contains(provider.id),
+              AdviceModelList.models(for: provider).all.contains(where: { $0.id == current }) else { return .other }
+        return .listed(current)
+    }
+
+    /// Choosing "Other…" keeps the current model until the user types another.
+    func chooseModel(_ choice: AdviceModelChoice, for provider: AdviceProvider) {
+        switch choice {
+        case .listed(let id):
+            typesModel.remove(provider.id)
+            preferences.models[provider.id] = id
+        case .other:
+            typesModel.insert(provider.id)
+        }
+    }
+
+    /// Stores the text of the "Other…" field. Empty text means the default.
+    func typeModel(_ text: String, for provider: AdviceProvider) {
+        // A saved unlisted model opens the field without a menu choice.
+        typesModel.insert(provider.id)
+        preferences.models[provider.id] = text.isEmpty ? nil : text
     }
 
     // MARK: Built-in rules

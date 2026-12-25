@@ -14,10 +14,7 @@ final class FakeAdviceEngine: AdviceEngine {
         var returned = 0
     }
 
-    let providers = [
-        AdviceProvider(id: .anthropic, name: "Anthropic Claude", defaultModel: "claude-test-default"),
-        AdviceProvider(id: .openAI, name: "OpenAI", defaultModel: "openai-test-default"),
-    ]
+    let providers: [AdviceProvider]
     /// Built-in risk by file name.
     let rules: [String: AdviceRisk]
     /// Answer risk by file name; a name missing here gets no answer.
@@ -37,6 +34,10 @@ final class FakeAdviceEngine: AdviceEngine {
     private let calls = Mutex(Calls())
 
     init(
+        providers: [AdviceProvider] = [
+            AdviceProvider(id: .anthropic, name: "Anthropic Claude", defaultModel: "claude-test-default"),
+            AdviceProvider(id: .openAI, name: "OpenAI", defaultModel: "openai-test-default"),
+        ],
         rules: [String: AdviceRisk] = [:],
         answers: [String: AdviceRisk] = [:],
         privateNames: Set<String> = [],
@@ -46,6 +47,7 @@ final class FakeAdviceEngine: AdviceEngine {
         holdsFirstSend: Bool = false,
         unsentAnswers: [URL] = []
     ) {
+        self.providers = providers
         self.holdsFirstSend = holdsFirstSend
         self.unsentAnswers = unsentAnswers
         self.rules = rules

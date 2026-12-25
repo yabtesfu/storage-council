@@ -43,10 +43,16 @@ private struct ProviderSection: View {
 
     private var isChanging: Bool { advisor.changingKey.contains(provider.id) }
 
+    private var choiceBinding: Binding<AdviceModelChoice> {
+        Binding(
+            get: { advisor.modelChoice(for: provider) },
+            set: { advisor.chooseModel($0, for: provider) })
+    }
+
     private var modelBinding: Binding<String> {
         Binding(
             get: { advisor.preferences.models[provider.id] ?? "" },
-            set: { advisor.preferences.models[provider.id] = $0.isEmpty ? nil : $0 })
+            set: { advisor.typeModel($0, for: provider) })
     }
 
     var body: some View {
@@ -77,13 +83,23 @@ private struct ProviderSection: View {
                 Button("Save Key", action: save)
                     .disabled(keyText.isEmpty || isChanging)
             }
-            TextField("Model", text: modelBinding, prompt: Text(provider.defaultModel))
-                .accessibilityLabel("\(provider.name) model")
-                .help("Leave empty to use \(provider.defaultModel). The confirmation sheet always shows the model that will be used.")
+            Picker("Model", selection: choiceBinding) {
+                let models = AdviceModelList.models(for: provider)
+                Section("Current models") { ModelRows(options: models.current) }
+                Section("Earlier models") { ModelRows(options: models.earlier) }
+                Section { Text("Other…").tag(AdviceModelChoice.other) }
+            }
+            .accessibilityLabel("\(provider.name) model")
+            .help("The confirmation sheet always shows the exact model that will be used.")
+            if advisor.modelChoice(for: provider) == .other {
+                TextField("Model ID", text: modelBinding, prompt: Text(provider.defaultModel))
+                    .accessibilityLabel("\(provider.name) model ID")
+                    .help("Leave empty to use \(provider.defaultModel).")
+            }
         } header: {
             Text(provider.name)
         } footer: {
-            Text("The key is stored in your Mac's Keychain and is sent only to \(provider.name), with requests you confirm. It is never shown again.")
+            Text("The key is stored in your Mac's Keychain and is sent only to \(provider.name), with requests you confirm. It is never shown again.\n\nModel prices are for input and output, in US dollars per million tokens. They were checked on \(AdviceModelList.checked) and may have changed since.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -94,6 +110,16 @@ private struct ProviderSection: View {
         keyText = ""
         saveFailure = nil
         Task { saveFailure = await advisor.saveKey(text, for: provider.id) }
+    }
+}
+
+private struct ModelRows: View {
+    let options: [AdviceModelOption]
+
+    var body: some View {
+        ForEach(options) { option in
+            Text(option.title).tag(AdviceModelChoice.listed(option.id))
+        }
     }
 }
 

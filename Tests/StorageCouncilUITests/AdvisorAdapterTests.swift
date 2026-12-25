@@ -322,6 +322,13 @@ private struct Harness {
         ])
     }
 
+    @Test func theModelMenuKnowsTheModulesDefaults() {
+        for provider in Harness().adapter.providers {
+            let option = AdviceModelList.models(for: provider).all.first { $0.id == provider.defaultModel }
+            #expect(option?.price != nil, "\(provider.defaultModel) is missing from the list")
+        }
+    }
+
     @Test func keysAreCheckedSavedAndRemovedPerProvider() throws {
         let store = MemoryKeyStore()
         let keys = AdvisorKeyStoreAdapter(store: store)
