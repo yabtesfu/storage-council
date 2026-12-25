@@ -49,6 +49,8 @@ public final class ScanModel {
     public let advisor: AdvisorModel?
     /// `nil` when the app offers no cleanup.
     public let cleanup: CleanupModel?
+    /// Receives each finished scan; `nil` keeps no history.
+    public let history: HistoryModel?
     /// Scan URLs of items moved to the Trash since the result was scanned.
     /// Their rows, and rows inside them, are hidden until a scan that
     /// started after the move replaces the result.
@@ -62,6 +64,8 @@ public final class ScanModel {
     public let root: URL
     private let scanner: DirectoryScanner
     private(set) var scanTask: Task<Void, Never>?
+    /// Saving the last finished scan to the history, kept for tests.
+    private(set) var historyTask: Task<Void, Never>?
     /// Counts capacity reads, so that a slower, older read cannot overwrite
     /// a newer one.
     private var capacityReads = 0
@@ -72,12 +76,14 @@ public final class ScanModel {
         root: URL = URL(fileURLWithPath: "/System/Volumes/Data", isDirectory: true),
         scanner: DirectoryScanner = DirectoryScanner(),
         advisor: AdvisorModel? = nil,
-        cleanup: CleanupModel? = nil
+        cleanup: CleanupModel? = nil,
+        history: HistoryModel? = nil
     ) {
         self.root = root
         self.scanner = scanner
         self.advisor = advisor
         self.cleanup = cleanup
+        self.history = history
         advisor?.onAdviceChange = { [weak self] in self?.listItems() }
         cleanup?.onMoved = { [weak self] in self?.hideMoved($0) }
     }
@@ -168,6 +174,7 @@ public final class ScanModel {
         switch outcome {
         case .success(let scanned):
             replaceResult(with: scanned)
+            historyTask = history.map { history in Task { await history.record(scanned) } }
             let previousCategory = selectedCategory
             // Keep the selection across scans while that category still has files.
             if selectedCategory.flatMap({ scanned.categories[$0] }) == nil {
