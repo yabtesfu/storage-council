@@ -47,10 +47,25 @@ public final class ScanModel {
     private(set) var riskSummary = RiskSummary()
     /// `nil` until the advisor is connected; the table then has no risk column.
     public let advisor: AdvisorModel?
+    /// `nil` when the app offers no cleanup.
+    public let cleanup: CleanupModel?
+    /// Receives each finished scan; `nil` keeps no history.
+    public let history: HistoryModel?
+    /// Scan URLs of items moved to the Trash since the result was scanned.
+    /// Their rows, and rows inside them, are hidden until a scan that
+    /// started after the move replaces the result.
+    private(set) var movedItems: [URL] = [] {
+        didSet { movedComponents = movedItems.map(\.standardComponents) }
+    }
+    private var movedComponents: [[String]] = []
+    /// `movedItems.count` when the running scan started.
+    private var movesBeforeScan = 0
 
     public let root: URL
     private let scanner: DirectoryScanner
     private(set) var scanTask: Task<Void, Never>?
+    /// Saving the last finished scan to the history, kept for tests.
+    private(set) var historyTask: Task<Void, Never>?
     /// Counts capacity reads, so that a slower, older read cannot overwrite
     /// a newer one.
     private var capacityReads = 0
@@ -60,12 +75,17 @@ public final class ScanModel {
     public init(
         root: URL = URL(fileURLWithPath: "/System/Volumes/Data", isDirectory: true),
         scanner: DirectoryScanner = DirectoryScanner(),
-        advisor: AdvisorModel? = nil
+        advisor: AdvisorModel? = nil,
+        cleanup: CleanupModel? = nil,
+        history: HistoryModel? = nil
     ) {
         self.root = root
         self.scanner = scanner
         self.advisor = advisor
+        self.cleanup = cleanup
+        self.history = history
         advisor?.onAdviceChange = { [weak self] in self?.listItems() }
+        cleanup?.onMoved = { [weak self] in self?.hideMoved($0) }
     }
 
     public var isScanning: Bool { phase == .scanning }
@@ -126,6 +146,7 @@ public final class ScanModel {
     func scan() async {
         phase = .scanning
         progress = nil
+        movesBeforeScan = movedItems.count
         // Not awaited, so the scan starts without waiting for the capacity
         // service. The read counter discards it if the closing read wins.
         Task { await refreshCapacity() }
@@ -153,6 +174,7 @@ public final class ScanModel {
         switch outcome {
         case .success(let scanned):
             replaceResult(with: scanned)
+            historyTask = history.map { history in Task { await history.record(scanned) } }
             let previousCategory = selectedCategory
             // Keep the selection across scans while that category still has files.
             if selectedCategory.flatMap({ scanned.categories[$0] }) == nil {
@@ -180,12 +202,37 @@ public final class ScanModel {
     private func replaceResult(with scanned: ScanResult) {
         let previous = result
         result = scanned
+        // Moves made during the scan may not be in its result.
+        movedItems.removeFirst(min(movesBeforeScan, movedItems.count))
         advisor?.resultReplaced()
         Task.detached(priority: .utility) { withExtendedLifetime(previous) {} }
     }
 
+    /// Opens the cleanup confirmation for these rows, in table order.
+    func startCleanup(_ urls: Set<URL>) {
+        guard let cleanup, !isScanning else { return }
+        cleanup.begin(itemRows.filter { urls.contains($0.id) }.map(\.cleanupCandidate))
+    }
+
+    private func hideMoved(_ urls: [URL]) {
+        movedItems += urls
+        // Rows inside a moved folder are hidden too, so they leave the selection.
+        selectedItems = selectedItems.filter { !isMoved($0) }
+        listItems()
+        // Moving to the Trash frees nothing until the Trash is emptied, so
+        // the reading usually stays the same; it is read again regardless.
+        Task { await refreshCapacity() }
+    }
+
+    private func isMoved(_ url: URL) -> Bool {
+        guard !movedComponents.isEmpty else { return false }
+        let item = url.standardComponents
+        return movedComponents.contains { components(item, areWithin: $0, strictly: false) }
+    }
+
     private func listItems() {
-        let items = selectedCategory.flatMap { result?.largestItems[$0] } ?? []
+        var items = selectedCategory.flatMap { result?.largestItems[$0] } ?? []
+        if !movedItems.isEmpty { items.removeAll { isMoved($0.url) } }
         if let advisor, let category = selectedCategory {
             advisor.checkBuiltIn(items.map { ItemRow.subject(for: $0, categoryName: category.title) })
         }
@@ -328,6 +375,10 @@ struct ItemRow: Identifiable {
             return { $0.locationKey.localizedStandardCompare($1.locationKey as String) }
         }
         return nil
+    }
+
+    var cleanupCandidate: CleanupCandidate {
+        CleanupCandidate(url: item.url, name: name, location: location)
     }
 
     static func subject(for item: CategoryItem, categoryName: String) -> AdviceSubject {

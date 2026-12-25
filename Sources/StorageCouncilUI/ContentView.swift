@@ -32,6 +32,11 @@ public struct ContentView: View {
                         .help("Measure the files on this Mac. Scanning only reads file information.")
                 }
             }
+            if model.cleanup != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    MoveToTrashButton(model: model)
+                }
+            }
             if model.advisor != nil {
                 ToolbarItem(placement: .primaryAction) {
                     Button(showsAdvice ? "Hide Advice" : "Show Advice", systemImage: "sidebar.trailing") { showsAdvice.toggle() }
@@ -40,6 +45,7 @@ public struct ContentView: View {
             }
         }
         .modifier(AdvisorPresentation(advisor: model.advisor))
+        .modifier(CleanupPresentation(cleanup: model.cleanup, advisor: model.advisor))
         .task {
             model.advisor?.refreshKeyStatus()
             await model.refreshCapacity()
@@ -58,6 +64,35 @@ private struct SelectionInspector: View {
             advisor: advisor,
             rows: model.itemRows.filter { model.selectedItems.contains($0.id) },
             categoryName: model.selectedCategory?.title ?? "")
+    }
+}
+
+/// Reads the selection in its own body, like `SelectionInspector`.
+private struct MoveToTrashButton: View {
+    let model: ScanModel
+
+    var body: some View {
+        Button("Move to Trash…", systemImage: "trash") { model.startCleanup(model.selectedItems) }
+            .keyboardShortcut(.delete, modifiers: .command)
+            .disabled(model.selectedItems.isEmpty || model.isScanning)
+            .help("Check the selected items and confirm before anything moves to the Trash.")
+    }
+}
+
+/// The cleanup sheet, from checking the selection to the result.
+private struct CleanupPresentation: ViewModifier {
+    let cleanup: CleanupModel?
+    let advisor: AdvisorModel?
+
+    func body(content: Content) -> some View {
+        if let cleanup {
+            content
+                .sheet(isPresented: Binding(get: { cleanup.stage != nil }, set: { if !$0 { cleanup.dismiss() } })) {
+                    CleanupSheet(cleanup: cleanup) { advisor?.advice[$0]?.shown?.risk }
+                }
+        } else {
+            content
+        }
     }
 }
 
@@ -238,13 +273,17 @@ private struct CategoryRowView: View {
 private struct Detail: View {
     @Bindable var model: ScanModel
 
-    /// Shown above an older result when the latest scan did not replace it.
+    /// Shown above an older result when the latest scan did not replace it,
+    /// or when items moved to the Trash since it was scanned.
     private var staleResultNotice: String? {
-        switch model.phase {
+        let moved = model.movedItems.isEmpty ? nil : "Items moved to the Trash are hidden. Sizes and totals are from before they moved. Scan again to update them."
+        let stale: String? = switch model.phase {
         case .cancelled: "The last scan was stopped. These results are from the scan before it."
         case .failed(let message): "The last scan did not finish (\(message)). These results are from the scan before it."
         default: nil
         }
+        let notices = [stale, moved].compactMap(\.self)
+        return notices.isEmpty ? nil : notices.joined(separator: " ")
     }
 
     var body: some View {
@@ -266,7 +305,8 @@ private struct Detail: View {
                     }
                     if let category = model.selectedCategory {
                         CategoryDetail(category: category, result: result, rows: model.itemRows, selection: $model.selectedItems, sortOrder: $model.itemSortOrder,
-                                       advisor: model.advisor, riskSummary: model.riskSummary)
+                                       advisor: model.advisor, riskSummary: model.riskSummary,
+                                       onMoveToTrash: model.cleanup == nil ? nil : { model.startCleanup($0) })
                     } else {
                         ContentUnavailableView("Select a type", systemImage: "sidebar.left")
                     }
@@ -318,6 +358,8 @@ struct CategoryDetail: View {
     /// `nil` hides the risk column and the summary.
     var advisor: AdvisorModel? = nil
     var riskSummary = RiskSummary()
+    /// `nil` leaves Move to Trash out of the context menu.
+    var onMoveToTrash: ((Set<URL>) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -378,6 +420,11 @@ struct CategoryDetail: View {
                     NSWorkspace.shared.activateFileViewerSelecting(Array(selection))
                 }
                 .disabled(selection.isEmpty)
+                if let onMoveToTrash {
+                    Divider()
+                    Button("Move to Trash…") { onMoveToTrash(selection) }
+                        .disabled(selection.isEmpty)
+                }
             } primaryAction: { selection in
                 NSWorkspace.shared.activateFileViewerSelecting(Array(selection))
             }
