@@ -28,15 +28,15 @@ struct AdvisorScreenRenderingTests {
         answers: ["DerivedData": .medium, "export-final.mov": .high],
         privateNames: ["Docker.raw"])
 
-    private func advisor(keys: FakeKeyStore = FakeKeyStore(saved: [.anthropic])) -> AdvisorModel {
+    private func advisor(keys: FakeKeyStore = FakeKeyStore(saved: [.anthropic])) async -> AdvisorModel {
         let model = AdvisorModel(engine: engine, keyStore: keys, preferencesStore: InMemoryPreferences(), highlightDuration: .seconds(60))
         model.checkBuiltIn(items.map { ItemRow.subject(for: $0, categoryName: "Developer files") })
-        model.refreshKeyStatus()
+        await model.refreshKeyStatus()
         return model
     }
 
     private func answered() async throws -> AdvisorModel {
-        let model = advisor()
+        let model = await advisor()
         model.prepareRequest(for: items.map { ItemRow.subject(for: $0, categoryName: "Developer files") })
         model.sendPending()
         try await waitUntil { model.pendingRequest == nil }
@@ -70,7 +70,7 @@ struct AdvisorScreenRenderingTests {
     }
 
     @Test func tableAndInspector() async throws {
-        let builtInOnly = advisor()
+        let builtInOnly = await advisor()
         try renderPNG(window(builtInOnly, selected: 1), size: CGSize(width: 1100, height: 560), to: output, as: "advice-built-in")
 
         let model = try await answered()
@@ -89,7 +89,7 @@ struct AdvisorScreenRenderingTests {
     @Test func inspectorStates() async throws {
         let failing = AdvisorModel(engine: FakeAdviceEngine(sendFailure: .failed("The Mac is offline.")), keyStore: FakeKeyStore(saved: [.anthropic]),
                                    preferencesStore: InMemoryPreferences())
-        failing.refreshKeyStatus()
+        await failing.refreshKeyStatus()
         let row = ItemRow(items[5])
         failing.prepareRequest(for: [row.subject(categoryName: "Videos")])
         failing.sendPending()
@@ -99,22 +99,22 @@ struct AdvisorScreenRenderingTests {
 
         let waiting = AdvisorModel(engine: FakeAdviceEngine(waitsForCancellation: true), keyStore: FakeKeyStore(saved: [.anthropic]),
                                    preferencesStore: InMemoryPreferences())
-        waiting.refreshKeyStatus()
+        await waiting.refreshKeyStatus()
         waiting.prepareRequest(for: [row.subject(categoryName: "Videos")])
         waiting.sendPending()
         try renderPNG(AdviceInspector(advisor: waiting, rows: [row], categoryName: "Videos"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-waiting")
         waiting.cancelRequest()
 
-        let noKey = advisor(keys: FakeKeyStore())
+        let noKey = await advisor(keys: FakeKeyStore())
         try renderPNG(AdviceInspector(advisor: noKey, rows: [row], categoryName: "Videos"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-no-key")
 
-        let model = advisor()
+        let model = await advisor()
         try renderPNG(AdviceInspector(advisor: model, rows: rows(model), categoryName: "Developer files"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-several")
         try renderPNG(AdviceInspector(advisor: model, rows: [], categoryName: "Developer files"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-none")
     }
 
     @Test func confirmationSheet() async throws {
-        let model = advisor()
+        let model = await advisor()
         model.prepareRequest(for: items.map { ItemRow.subject(for: $0, categoryName: "Developer files") })
         let request = try #require(model.pendingRequest)
         try renderPNG(SendConfirmationSheet(advisor: model, request: request), size: CGSize(width: 700, height: 560), to: output, as: "sheet")
@@ -134,14 +134,14 @@ struct AdvisorScreenRenderingTests {
         try renderPNG(SendConfirmationSheet(advisor: sending, request: try #require(sending.pendingRequest)), size: CGSize(width: 700, height: 460), to: output, as: "sheet-sending")
         sending.cancelRequest()
 
-        let onlyPrivate = advisor()
+        let onlyPrivate = await advisor()
         onlyPrivate.prepareRequest(for: [ItemRow.subject(for: items[1], categoryName: "Developer files")])
         try renderPNG(SendConfirmationSheet(advisor: onlyPrivate, request: try #require(onlyPrivate.pendingRequest)), size: CGSize(width: 700, height: 360), to: output, as: "sheet-nothing-to-send")
     }
 
-    @Test func settings() throws {
+    @Test func settings() async throws {
         let keys = FakeKeyStore(saved: [.anthropic])
-        try renderPNG(AdvisorSettingsView(advisor: advisor(keys: keys)), size: CGSize(width: 520, height: 560), to: output, as: "settings")
+        try renderPNG(AdvisorSettingsView(advisor: await advisor(keys: keys)), size: CGSize(width: 520, height: 560), to: output, as: "settings")
     }
 
     private static func item(_ path: String, gigabytes: Int64, folder: Bool = false) -> CategoryItem {

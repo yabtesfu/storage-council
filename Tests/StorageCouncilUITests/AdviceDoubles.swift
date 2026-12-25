@@ -157,6 +157,41 @@ final class FakeKeyStore: AdviceKeyStore, CustomReflectable {
 
 extension FakeKeyStore: @unchecked Sendable {}
 
+/// Holds every check, and the save of `heldKey`, until `release()`. Checks
+/// then report no key.
+final class SlowKeyStore: AdviceKeyStore {
+    static let heldKey = "sk-held"
+    private let checking = Mutex(false)
+    private let changes = Mutex<[String]>([])
+    private let released = Mutex(false)
+
+    var isChecking: Bool { checking.withLock { $0 } }
+    func release() { released.withLock { $0 = true } }
+
+    /// Saved keys and "removed", in the order they were asked for.
+    var recordedChanges: [String] { changes.withLock { $0 } }
+
+    private func wait() {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !released.withLock({ $0 }), ContinuousClock.now < deadline { usleep(1_000) }
+    }
+
+    func hasKey(for provider: AdviceProviderID) throws(AdviceFailure) -> Bool {
+        checking.withLock { $0 = true }
+        wait()
+        return false
+    }
+
+    func saveKey(_ text: String, for provider: AdviceProviderID) throws(AdviceFailure) {
+        changes.withLock { $0.append(text) }
+        if text == Self.heldKey { wait() }
+    }
+
+    func deleteKey(for provider: AdviceProviderID) throws(AdviceFailure) {
+        changes.withLock { $0.append("removed") }
+    }
+}
+
 final class InMemoryPreferences: AdvicePreferencesStore {
     private let stored: Mutex<AdvicePreferences>
 

@@ -328,14 +328,14 @@ import Testing
         #expect(store.current.models[.openAI] == "other-model")
     }
 
-    @Test func savingAKeyUpdatesTheStatusAndKeepsNoCopy() {
+    @Test func savingAKeyUpdatesTheStatusAndKeepsNoCopy() async {
         let keys = FakeKeyStore()
         let model = advisor(FakeAdviceEngine(), keys: keys)
-        model.refreshKeyStatus()
+        await model.refreshKeyStatus()
         #expect(model.keyStatus[.anthropic] == .missing)
         let sentinel = "sk-SENTINEL-0123456789abcdef"
 
-        #expect(model.saveKey(sentinel, for: .anthropic) == nil)
+        #expect(await model.saveKey(sentinel, for: .anthropic) == nil)
 
         #expect(keys.storedKey(for: .anthropic) == sentinel)
         #expect(model.keyStatus[.anthropic] == .saved)
@@ -344,12 +344,12 @@ import Testing
         #expect(!dumped.contains("SENTINEL"))
     }
 
-    @Test func anInvalidKeyIsRefusedAndTheSavedOneStays() {
+    @Test func anInvalidKeyIsRefusedAndTheSavedOneStays() async {
         let keys = FakeKeyStore(saved: [.anthropic])
         let model = advisor(FakeAdviceEngine(), keys: keys)
-        model.refreshKeyStatus()
+        await model.refreshKeyStatus()
 
-        let failure = model.saveKey("not a key SENTINEL", for: .anthropic)
+        let failure = await model.saveKey("not a key SENTINEL", for: .anthropic)
 
         #expect(failure == AdviceFailure.invalidKey.message)
         #expect(failure?.contains("SENTINEL") == false)
@@ -357,22 +357,60 @@ import Testing
         #expect(keys.storedKey(for: .anthropic) == "saved-before-the-test")
     }
 
-    @Test func removingAKey() {
+    /// The Keychain can hold a check while it asks the user. The window must
+    /// stay usable, and the late answer must not undo what happened since.
+    @Test func aSlowKeyCheckNeitherBlocksNorReplacesANewerStatus() async throws {
+        let keys = SlowKeyStore()
+        let model = AdvisorModel(engine: FakeAdviceEngine(), keyStore: keys, preferencesStore: InMemoryPreferences())
+        let check = Task { await model.refreshKeyStatus() }
+        try await waitUntil { keys.isChecking }
+        // Had the check held the main actor, it would have ended by now.
+        #expect(model.keyStatus[.anthropic] == nil)
+
+        #expect(await model.saveKey("sk-new", for: .anthropic) == nil)
+        #expect(model.keyStatus[.anthropic] == .saved)
+        keys.release()
+        await check.value
+
+        #expect(model.keyStatus[.anthropic] == .saved)
+    }
+
+    @Test func onlyOneKeyChangeRunsAtATime() async throws {
+        let keys = SlowKeyStore()
+        let model = AdvisorModel(engine: FakeAdviceEngine(), keyStore: keys, preferencesStore: InMemoryPreferences())
+        let first = Task { await model.saveKey(SlowKeyStore.heldKey, for: .anthropic) }
+        try await waitUntil { keys.recordedChanges.count == 1 }
+        #expect(model.changingKey == [.anthropic])
+
+        #expect(await model.saveKey("sk-second", for: .anthropic) == "Another change to this key is still in progress.")
+        await model.deleteKey(for: .anthropic)
+        #expect(await model.saveKey("sk-other", for: .openAI) == nil)
+        keys.release()
+        #expect(await first.value == nil)
+
+        #expect(keys.recordedChanges == [SlowKeyStore.heldKey, "sk-other"])
+        #expect(model.keyStatus[.anthropic] == .saved)
+        #expect(model.changingKey.isEmpty)
+        await model.deleteKey(for: .anthropic)
+        #expect(model.keyStatus[.anthropic] == .missing)
+    }
+
+    @Test func removingAKey() async {
         let keys = FakeKeyStore(saved: [.openAI])
         let model = advisor(FakeAdviceEngine(), keys: keys)
 
-        model.deleteKey(for: .openAI)
+        await model.deleteKey(for: .openAI)
 
         #expect(keys.storedKey(for: .openAI) == nil)
         #expect(model.keyStatus[.openAI] == .missing)
     }
 
-    @Test func aKeyStoreFailureIsShownAsTheStatus() {
+    @Test func aKeyStoreFailureIsShownAsTheStatus() async {
         let keys = FakeKeyStore()
         keys.failure = .failed("The keychain returned status -25308.")
         let model = advisor(FakeAdviceEngine(), keys: keys)
 
-        model.refreshKeyStatus()
+        await model.refreshKeyStatus()
 
         #expect(model.keyStatus[.anthropic] == .failed("The keychain returned status -25308."))
     }

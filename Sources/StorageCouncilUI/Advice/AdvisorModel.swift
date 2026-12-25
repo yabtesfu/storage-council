@@ -46,6 +46,9 @@ public final class AdvisorModel {
     /// Why a request could not be prepared, shown as an alert.
     public var prepareFailure: String?
     public private(set) var keyStatus: [AdviceProviderID: KeyStatus] = [:]
+    /// Providers whose key is being saved or removed. One change at a time,
+    /// so a change held by a Keychain prompt cannot overwrite a later one.
+    public private(set) var changingKey: Set<AdviceProviderID> = []
     public var preferences: AdvicePreferences {
         didSet { if preferences != oldValue { preferencesStore.save(preferences) } }
     }
@@ -54,6 +57,9 @@ public final class AdvisorModel {
     var onAdviceChange: (() -> Void)?
 
     private var builtInChecked: Set<URL> = []
+    /// The latest key operation per provider, so an older check that ends
+    /// late cannot replace the status a newer one set.
+    private var keyOperations: [AdviceProviderID: Int] = [:]
     /// The subjects behind `pendingRequest`, kept to compare with later scans.
     private var pendingSubjects: [URL: AdviceSubject] = [:]
     /// The send in flight, tagged so a late finish of an older one cannot clear it.
@@ -121,6 +127,13 @@ public final class AdvisorModel {
     /// path may now be a different kind of thing.
     func resultReplaced() {
         builtInChecked = []
+    }
+
+    /// Applies the rules again to items the user is looking at, because the
+    /// app that owns an item may have started or quit since it was listed.
+    func refreshBuiltIn(_ subjects: [AdviceSubject]) {
+        builtInChecked.subtract(subjects.map(\.url))
+        if checkBuiltIn(subjects) { onAdviceChange?() }
     }
 
     // MARK: Asking a provider
@@ -223,22 +236,41 @@ public final class AdvisorModel {
 
     // MARK: Keys
 
-    public func refreshKeyStatus() {
+    // Every key operation runs off the main actor, because the Keychain can
+    // wait for the user to answer a prompt.
+
+    public func refreshKeyStatus() async {
         for provider in AdviceProviderID.allCases {
+            let operation = startKeyOperation(for: provider)
+            let status: KeyStatus
             do {
-                keyStatus[provider] = try keyStore.hasKey(for: provider) ? .saved : .missing
+                status = try await Self.inBackground { [keyStore] () throws(AdviceFailure) in try keyStore.hasKey(for: provider) } ? .saved : .missing
             } catch {
-                keyStatus[provider] = .failed(error.message)
+                status = .failed(error.message)
             }
+            if keyOperations[provider] == operation { keyStatus[provider] = status }
         }
+    }
+
+    private func startKeyOperation(for provider: AdviceProviderID) -> Int {
+        keyOperations[provider, default: 0] += 1
+        return keyOperations[provider, default: 0]
+    }
+
+    @concurrent
+    nonisolated private static func inBackground<T: Sendable>(_ work: @Sendable () throws(AdviceFailure) -> T) async throws(AdviceFailure) -> T {
+        try work()
     }
 
     /// Stores a pasted key and returns `nil`, or returns why it was not
     /// saved; the status of a key saved earlier is unchanged then. The text
     /// is not kept here.
-    public func saveKey(_ text: String, for provider: AdviceProviderID) -> String? {
+    public func saveKey(_ text: String, for provider: AdviceProviderID) async -> String? {
+        guard changingKey.insert(provider).inserted else { return "Another change to this key is still in progress." }
+        defer { changingKey.remove(provider) }
         do {
-            try keyStore.saveKey(text, for: provider)
+            try await Self.inBackground { [keyStore] () throws(AdviceFailure) in try keyStore.saveKey(text, for: provider) }
+            _ = startKeyOperation(for: provider)
             keyStatus[provider] = .saved
             return nil
         } catch {
@@ -246,12 +278,17 @@ public final class AdvisorModel {
         }
     }
 
-    public func deleteKey(for provider: AdviceProviderID) {
+    public func deleteKey(for provider: AdviceProviderID) async {
+        guard changingKey.insert(provider).inserted else { return }
+        defer { changingKey.remove(provider) }
+        let status: KeyStatus
         do {
-            try keyStore.deleteKey(for: provider)
-            keyStatus[provider] = .missing
+            try await Self.inBackground { [keyStore] () throws(AdviceFailure) in try keyStore.deleteKey(for: provider) }
+            status = .missing
         } catch {
-            keyStatus[provider] = .failed(error.message)
+            status = .failed(error.message)
         }
+        _ = startKeyOperation(for: provider)
+        keyStatus[provider] = status
     }
 }

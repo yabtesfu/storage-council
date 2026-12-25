@@ -45,7 +45,7 @@ public final class ScanModel {
     private var listedRows: [ItemRow] = []
     /// Sizes of the listed rows by the risk the advisor shows.
     private(set) var riskSummary = RiskSummary()
-    /// `nil` until the advisor is connected; the table then has no risk column.
+    /// `nil` when the app offers no advice; the table then has no risk column.
     public let advisor: AdvisorModel?
     /// `nil` when the app offers no cleanup.
     public let cleanup: CleanupModel?

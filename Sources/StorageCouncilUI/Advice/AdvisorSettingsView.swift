@@ -27,19 +27,21 @@ public struct AdvisorSettingsView: View {
         .formStyle(.grouped)
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { advisor.refreshKeyStatus() }
+        .task { await advisor.refreshKeyStatus() }
     }
 }
 
 private struct ProviderSection: View {
     @Bindable var advisor: AdvisorModel
     let provider: AdviceProvider
-    // The pasted key lives only in this field until it is saved, then it is cleared.
+    // Cleared as soon as the pasted key is handed over to be saved.
     @State private var keyText = ""
     @State private var saveFailure: String?
     @State private var confirmsRemoval = false
 
     private var status: AdvisorModel.KeyStatus { advisor.keyStatus[provider.id] ?? .unknown }
+
+    private var isChanging: Bool { advisor.changingKey.contains(provider.id) }
 
     private var modelBinding: Binding<String> {
         Binding(
@@ -64,15 +66,16 @@ private struct ProviderSection: View {
             HStack {
                 if status == .saved {
                     Button("Remove Key…", role: .destructive) { confirmsRemoval = true }
+                        .disabled(isChanging)
                         .confirmationDialog("Remove the \(provider.name) API key from this Mac?", isPresented: $confirmsRemoval) {
-                            Button("Remove Key", role: .destructive) { advisor.deleteKey(for: provider.id) }
+                            Button("Remove Key", role: .destructive) { Task { await advisor.deleteKey(for: provider.id) } }
                         } message: {
                             Text("Storage Council can no longer ask \(provider.name) until you add a key again. The key itself stays valid with \(provider.name).")
                         }
                 }
                 Spacer()
                 Button("Save Key", action: save)
-                    .disabled(keyText.isEmpty)
+                    .disabled(keyText.isEmpty || isChanging)
             }
             TextField("Model", text: modelBinding, prompt: Text(provider.defaultModel))
                 .accessibilityLabel("\(provider.name) model")
@@ -86,9 +89,11 @@ private struct ProviderSection: View {
     }
 
     private func save() {
-        guard !keyText.isEmpty else { return }
-        saveFailure = advisor.saveKey(keyText, for: provider.id)
+        guard !keyText.isEmpty, !isChanging else { return }
+        let text = keyText
         keyText = ""
+        saveFailure = nil
+        Task { saveFailure = await advisor.saveKey(text, for: provider.id) }
     }
 }
 

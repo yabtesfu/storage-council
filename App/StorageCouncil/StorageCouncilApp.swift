@@ -43,7 +43,7 @@ struct StorageCouncilApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let history = HistoryModel.production()
-    lazy var model = ScanModel(cleanup: .production(), history: history)
+    lazy var model = ScanModel(advisor: .production(), cleanup: .production(), history: history)
     let alerts = AlertsModel.production()
     let loginItem = LoginItemModel.production()
     let opener = MainWindowOpener()

@@ -1,8 +1,8 @@
 import Foundation
 
 // The advisor screens' own types. They mirror the advisor module's public
-// types closely, so that one adapter connects the two once the module is on
-// master, and so the screens can be built and tested before then.
+// types, and `AdvisorAdapter` connects the two, so the screens and their
+// tests do not depend on the module.
 
 /// The cost of removing an item, as the screens show it. There is
 /// deliberately no case for "safe to delete".
