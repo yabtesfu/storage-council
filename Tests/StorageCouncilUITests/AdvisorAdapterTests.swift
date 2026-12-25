@@ -151,7 +151,8 @@ private struct Harness {
             #expect(request.url.host() == "api.openai.com")
             #expect(sent["instructions"] as? String == shown.instruction)
             #expect(sent["input"] as? String == shown.serializedRows)
-            #expect(Set(sent.keys) == ["model", "instructions", "input", "max_output_tokens", "store"])
+            #expect(Set(sent.keys) == ["model", "instructions", "input", "max_output_tokens", "reasoning", "store"])
+            #expect(sent["reasoning"] as? [String: String] == ["effort": "low"])
             #expect(sent["store"] as? Bool == false)
         }
 
