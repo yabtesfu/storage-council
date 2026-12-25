@@ -110,13 +110,16 @@ public struct RequestPreparer: Sendable {
     private let usersFolder: URL
     private let systemPrivateFolders: [URL]
     private let accountNames: [String]?
+    private let dateSource: any ItemDateSource
 
     public init(
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
         usersFolder: URL = URL(filePath: "/Users", directoryHint: .isDirectory),
         systemPrivateFolders: [URL] = [URL(filePath: "/Library/Keychains", directoryHint: .isDirectory)],
-        accountNames: [String]? = nil
+        accountNames: [String]? = nil,
+        dates: any ItemDateSource = FileSystemDates()
     ) {
+        self.dateSource = dates
         self.accountNames = accountNames
         self.home = home
         self.usersFolder = usersFolder
@@ -140,27 +143,35 @@ public struct RequestPreparer: Sendable {
         // A new filter for every request, so it sees the folders as they are now.
         let filter = PrivacyFilter(
             home: home, usersFolder: usersFolder, systemPrivateFolders: systemPrivateFolders, accountNames: accountNames)
-        var rows: [RequestRow] = []
-        var included: [AdvisorItem] = []
+        var sendable: [(item: AdvisorItem, path: String)] = []
         var excluded: [ExcludedItem] = []
         for item in items {
             switch filter.assess(path: item.path) {
             case .excluded(let reason):
                 excluded.append(ExcludedItem(item: item, reason: reason))
             case .sendable(let path):
-                rows.append(RequestRow(
-                    id: rows.count,
-                    name: PathResolution.split(path).last ?? path,
-                    path: path,
-                    kind: item.kind,
-                    sizeBytes: item.sizeBytes,
-                    modified: Self.wholeSeconds(item.modified),
-                    created: Self.wholeSeconds(item.created)
-                ))
-                included.append(item)
+                sendable.append((item, path))
             }
         }
-        guard rows.count <= Self.maximumRows else { throw .tooManyRows(limit: Self.maximumRows) }
+        guard sendable.count <= Self.maximumRows else { throw .tooManyRows(limit: Self.maximumRows) }
+
+        var rows: [RequestRow] = []
+        var included: [AdvisorItem] = []
+        for (item, path) in sendable {
+            // The scan does not record dates, so they are read here, for the
+            // items that will be sent only. A date the caller gave wins.
+            let read = item.modified == nil || item.created == nil ? dateSource.dates(atPath: item.path) : ItemDates()
+            rows.append(RequestRow(
+                id: rows.count,
+                name: DisplaySafeText.escaped(PathResolution.split(path).last ?? path),
+                path: DisplaySafeText.escaped(path),
+                kind: item.kind,
+                sizeBytes: item.sizeBytes,
+                modified: Self.wholeSeconds(item.modified ?? read.modified),
+                created: Self.wholeSeconds(item.created ?? read.created)
+            ))
+            included.append(item)
+        }
         return try PreparedRequest(
             provider: provider,
             model: model,

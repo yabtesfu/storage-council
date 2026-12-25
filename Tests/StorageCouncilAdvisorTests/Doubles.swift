@@ -83,7 +83,7 @@ enum Requests {
     ) throws -> PreparedRequest {
         let preparer = RequestPreparer(
             home: home, usersFolder: URL(filePath: "/private/tmp/advisor-tests-nohome", directoryHint: .isDirectory),
-            systemPrivateFolders: [], accountNames: [])
+            systemPrivateFolders: [], accountNames: [], dates: NoDates())
         return try preparer.prepare(items: paths.map { item($0) }, provider: provider, model: model)
     }
 }
