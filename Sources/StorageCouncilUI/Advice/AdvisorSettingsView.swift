@@ -27,24 +27,32 @@ public struct AdvisorSettingsView: View {
         .formStyle(.grouped)
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { advisor.refreshKeyStatus() }
+        .task { await advisor.refreshKeyStatus() }
     }
 }
 
 private struct ProviderSection: View {
     @Bindable var advisor: AdvisorModel
     let provider: AdviceProvider
-    // The pasted key lives only in this field until it is saved, then it is cleared.
+    // Cleared as soon as the pasted key is handed over to be saved.
     @State private var keyText = ""
     @State private var saveFailure: String?
     @State private var confirmsRemoval = false
 
     private var status: AdvisorModel.KeyStatus { advisor.keyStatus[provider.id] ?? .unknown }
 
+    private var isChanging: Bool { advisor.changingKey.contains(provider.id) }
+
+    private var choiceBinding: Binding<AdviceModelChoice> {
+        Binding(
+            get: { advisor.modelChoice(for: provider) },
+            set: { advisor.chooseModel($0, for: provider) })
+    }
+
     private var modelBinding: Binding<String> {
         Binding(
             get: { advisor.preferences.models[provider.id] ?? "" },
-            set: { advisor.preferences.models[provider.id] = $0.isEmpty ? nil : $0 })
+            set: { advisor.typeModel($0, for: provider) })
     }
 
     var body: some View {
@@ -64,31 +72,54 @@ private struct ProviderSection: View {
             HStack {
                 if status == .saved {
                     Button("Remove Key…", role: .destructive) { confirmsRemoval = true }
+                        .disabled(isChanging)
                         .confirmationDialog("Remove the \(provider.name) API key from this Mac?", isPresented: $confirmsRemoval) {
-                            Button("Remove Key", role: .destructive) { advisor.deleteKey(for: provider.id) }
+                            Button("Remove Key", role: .destructive) { Task { await advisor.deleteKey(for: provider.id) } }
                         } message: {
                             Text("Storage Council can no longer ask \(provider.name) until you add a key again. The key itself stays valid with \(provider.name).")
                         }
                 }
                 Spacer()
                 Button("Save Key", action: save)
-                    .disabled(keyText.isEmpty)
+                    .disabled(keyText.isEmpty || isChanging)
             }
-            TextField("Model", text: modelBinding, prompt: Text(provider.defaultModel))
-                .accessibilityLabel("\(provider.name) model")
-                .help("Leave empty to use \(provider.defaultModel). The confirmation sheet always shows the model that will be used.")
+            Picker("Model", selection: choiceBinding) {
+                let models = AdviceModelList.models(for: provider)
+                Section("Current models") { ModelRows(options: models.current) }
+                Section("Earlier models") { ModelRows(options: models.earlier) }
+                Section { Text("Other…").tag(AdviceModelChoice.other) }
+            }
+            .accessibilityLabel("\(provider.name) model")
+            .help("The confirmation sheet always shows the exact model that will be used.")
+            if advisor.modelChoice(for: provider) == .other {
+                TextField("Model ID", text: modelBinding, prompt: Text(provider.defaultModel))
+                    .accessibilityLabel("\(provider.name) model ID")
+                    .help("Leave empty to use \(provider.defaultModel).")
+            }
         } header: {
             Text(provider.name)
         } footer: {
-            Text("The key is stored in your Mac's Keychain and is sent only to \(provider.name), with requests you confirm. It is never shown again.")
+            Text("The key is stored in your Mac's Keychain and is sent only to \(provider.name), with requests you confirm. It is never shown again.\n\nModel prices are for input and output, in US dollars per million tokens. They were checked on \(AdviceModelList.checked) and may have changed since.")
                 .foregroundStyle(.secondary)
         }
     }
 
     private func save() {
-        guard !keyText.isEmpty else { return }
-        saveFailure = advisor.saveKey(keyText, for: provider.id)
+        guard !keyText.isEmpty, !isChanging else { return }
+        let text = keyText
         keyText = ""
+        saveFailure = nil
+        Task { saveFailure = await advisor.saveKey(text, for: provider.id) }
+    }
+}
+
+private struct ModelRows: View {
+    let options: [AdviceModelOption]
+
+    var body: some View {
+        ForEach(options) { option in
+            Text(option.title).tag(AdviceModelChoice.listed(option.id))
+        }
     }
 }
 

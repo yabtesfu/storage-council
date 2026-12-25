@@ -150,11 +150,11 @@ struct SendConfirmationSheet: View {
     private var subtitle: String {
         switch advisor.sendState {
         case .idle:
-            "This request has not been sent. If you press Send, only the text below (names, folder paths, sizes, types and dates) and your API key leave this Mac. File contents are never sent."
+            "This request has not been sent. If you press Send, only the text below (names, folder paths, sizes, types and dates), the model name, this app's name, technical settings such as the reply length limit, and your API key leave this Mac. File contents are never sent."
         case .sending:
             "Sending the text below to \(request.provider.name). Stop stops waiting for the answer; the text may already have reached \(request.provider.name)."
         case .failed:
-            "The last attempt did not complete. Send Again sends the same text below, and nothing else."
+            "The last attempt did not complete. Send Again sends the same request."
         }
     }
 

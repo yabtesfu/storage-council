@@ -328,14 +328,183 @@ import Testing
         #expect(store.current.models[.openAI] == "other-model")
     }
 
-    @Test func savingAKeyUpdatesTheStatusAndKeepsNoCopy() {
+    // MARK: Model menu
+
+    nonisolated private static let providers = [
+        AdviceProvider(id: .anthropic, name: "Anthropic Claude", defaultModel: "claude-haiku-5-5"),
+        AdviceProvider(id: .openAI, name: "OpenAI", defaultModel: "gpt-6-luna"),
+    ]
+
+    @Test(arguments: providers)
+    func choosingAListedModelStoresItsExactID(provider: AdviceProvider) {
+        let store = InMemoryPreferences()
+        let model = advisor(FakeAdviceEngine(), preferences: store)
+
+        for option in AdviceModelList.models(for: provider).all {
+            model.chooseModel(.listed(option.id), for: provider)
+
+            #expect(store.current.models == [provider.id: option.id])
+            #expect(model.modelChoice(for: provider) == .listed(option.id))
+            #expect(model.model(for: provider) == option.id)
+        }
+    }
+
+    @Test func theMenuListsTheCheckedModelsAndPrices() {
+        func rows(_ options: [AdviceModelOption]) -> [String] { options.map { "\($0.id): \($0.title)" } }
+        let lists = Self.providers.map { AdviceModelList.models(for: $0) }
+
+        #expect(lists.map { rows($0.current) } == [
+            [
+                "claude-haiku-5-5: Claude Haiku 5.5 ($0.10 in, $0.50 out)",
+                "claude-sonnet-5-6: Claude Sonnet 5.6 ($2 in, $10 out)",
+                "claude-opus-5-6: Claude Opus 5.6 ($4 in, $20 out)",
+                "claude-fable-5-2: Claude Fable 5.2 ($8 in, $40 out)",
+            ],
+            [
+                "gpt-6-luna: GPT-6 Luna ($0.10 in, $0.50 out)",
+                "gpt-6.1-terra: GPT-6.1 Terra ($1 in, $5 out)",
+                "gpt-6.2-sol: GPT-6.2 Sol ($2 in, $10 out)",
+                "gpt-6.3-astra: GPT-6.3 Astra ($8 in, $40 out)",
+            ],
+        ])
+        #expect(lists.map { rows($0.earlier) } == [
+            [
+                "claude-sonnet-5-5: Claude Sonnet 5.5 ($2 in, $10 out)",
+                "claude-sonnet-5: Claude Sonnet 5 ($2 in, $10 out)",
+                "claude-sonnet-4-6: Claude Sonnet 4.6 ($3 in, $15 out)",
+                "claude-opus-5-5: Claude Opus 5.5 ($4 in, $20 out)",
+                "claude-opus-5: Claude Opus 5 ($5 in, $25 out)",
+                "claude-opus-4-8: Claude Opus 4.8 ($5 in, $25 out)",
+                "claude-opus-4-7: Claude Opus 4.7 ($5 in, $25 out)",
+                "claude-opus-4-6: Claude Opus 4.6 ($5 in, $25 out)",
+                "claude-fable-5-1: Claude Fable 5.1 ($10 in, $50 out)",
+                "claude-fable-5: Claude Fable 5 ($10 in, $50 out)",
+            ],
+            [
+                "gpt-5.6-luna: GPT-5.6 Luna ($0.20 in, $1.20 out)",
+                "gpt-5.6-terra: GPT-5.6 Terra ($2 in, $12 out)",
+                "gpt-6.1-sol: GPT-6.1 Sol ($2 in, $10 out)",
+                "gpt-6-sol: GPT-6 Sol ($2 in, $10 out)",
+                "gpt-5.6-sol: GPT-5.6 Sol ($5 in, $30 out)",
+                "gpt-6.2-astra: GPT-6.2 Astra ($8 in, $40 out)",
+                "gpt-6-astra: GPT-6 Astra ($10 in, $50 out)",
+                "gpt-5.5: GPT-5.5 ($5 in, $30 out)",
+                "gpt-5.4: GPT-5.4 ($2.50 in, $15 out)",
+                "gpt-5.4-mini: GPT-5.4 mini ($0.75 in, $4.50 out)",
+                "gpt-5.2: GPT-5.2 ($1.75 in, $14 out)",
+            ],
+        ])
+    }
+
+    @Test(arguments: providers)
+    func everyListedModelIsDistinctAndPriced(provider: AdviceProvider) {
+        let models = AdviceModelList.models(for: provider).all
+
+        #expect(Set(models.map(\.id)).count == models.count)
+        #expect(Set(models.map(\.name)).count == models.count)
+        #expect(models.allSatisfy { $0.price != nil })
+    }
+
+    @Test(arguments: providers)
+    func theMenuStartsOnTheDefaultAndStoresNothing(provider: AdviceProvider) {
+        let store = InMemoryPreferences()
+        let model = advisor(FakeAdviceEngine(), preferences: store)
+
+        #expect(model.modelChoice(for: provider) == .listed(provider.defaultModel))
+        #expect(store.current.models.isEmpty)
+    }
+
+    @Test func aDefaultTheListDoesNotKnowIsStillOffered() {
+        let model = advisor(FakeAdviceEngine())
+        let provider = model.providers[0]
+
+        #expect(AdviceModelList.models(for: provider).all.first?.title == "claude-test-default")
+        #expect(model.modelChoice(for: provider) == .listed("claude-test-default"))
+    }
+
+    @Test func aSavedModelTheListDoesNotKnowIsShownAsOtherAndKept() {
+        var preferences = AdvicePreferences()
+        preferences.models[.anthropic] = "claude-from-the-future"
+        let store = InMemoryPreferences(preferences)
+        let model = advisor(FakeAdviceEngine(), preferences: store)
+
+        #expect(model.modelChoice(for: Self.providers[0]) == .other)
+        #expect(model.modelChoice(for: Self.providers[1]) == .listed("gpt-6-luna"))
+        model.chooseModel(.other, for: Self.providers[0])
+        #expect(store.current.models == [.anthropic: "claude-from-the-future"])
+        #expect(model.model(for: Self.providers[0]) == "claude-from-the-future")
+    }
+
+    @Test func editingASavedUnknownModelKeepsTheFieldOpen() {
+        var preferences = AdvicePreferences()
+        preferences.models[.anthropic] = "claude-from-the-future"
+        let store = InMemoryPreferences(preferences)
+        let model = advisor(FakeAdviceEngine(), preferences: store)
+        let provider = Self.providers[0]
+
+        model.typeModel("", for: provider)
+        #expect(model.modelChoice(for: provider) == .other)
+        #expect(store.current.models.isEmpty)
+        #expect(model.model(for: provider) == "claude-haiku-5-5")
+
+        model.typeModel("claude-opus-5-5", for: provider)
+        #expect(model.modelChoice(for: provider) == .other)
+        #expect(store.current.models == [.anthropic: "claude-opus-5-5"])
+
+        // After a relaunch the same ID is shown by its name in the menu.
+        #expect(advisor(FakeAdviceEngine(), preferences: store).modelChoice(for: provider) == .listed("claude-opus-5-5"))
+    }
+
+    @Test(arguments: [("  claude-opus-5-5 \n", "claude-opus-5-5"), ("   ", "claude-haiku-5-5")])
+    func spacesAroundASavedModelDoNotHideIt(saved: String, listed: String) {
+        var preferences = AdvicePreferences()
+        preferences.models[.anthropic] = saved
+        let model = advisor(FakeAdviceEngine(), preferences: InMemoryPreferences(preferences))
+
+        #expect(model.modelChoice(for: Self.providers[0]) == .listed(listed))
+    }
+
+    @Test func theRequestUsesTheModelChosenInTheMenu() {
+        let model = advisor(FakeAdviceEngine())
+        model.chooseModel(.listed("claude-fable-5-2"), for: model.providers[0])
+
+        model.prepareRequest(for: [subject(notes)])
+
+        #expect(model.pendingRequest?.model == "claude-fable-5-2")
+    }
+
+    @Test func otherKeepsTheCurrentModelUntilAnotherIsTyped() {
+        let store = InMemoryPreferences()
+        let model = advisor(FakeAdviceEngine(), preferences: store)
+        let provider = Self.providers[0]
+        model.chooseModel(.listed("claude-opus-5-5"), for: provider)
+
+        model.chooseModel(.other, for: provider)
+
+        #expect(model.modelChoice(for: provider) == .other)
+        #expect(model.modelChoice(for: Self.providers[1]) == .listed("gpt-6-luna"))
+        #expect(store.current.models == [.anthropic: "claude-opus-5-5"])
+
+        // Typing passes through a listed ID without closing the field.
+        for text in ["claude-opus-5", "claude-opus-5-5", "claude-opus-5-5-custom"] {
+            model.typeModel(text, for: provider)
+            #expect(model.modelChoice(for: provider) == .other)
+        }
+        #expect(store.current.models == [.anthropic: "claude-opus-5-5-custom"])
+        #expect(model.model(for: provider) == "claude-opus-5-5-custom")
+
+        model.chooseModel(.listed("claude-haiku-5-5"), for: provider)
+        #expect(model.modelChoice(for: provider) == .listed("claude-haiku-5-5"))
+    }
+
+    @Test func savingAKeyUpdatesTheStatusAndKeepsNoCopy() async {
         let keys = FakeKeyStore()
         let model = advisor(FakeAdviceEngine(), keys: keys)
-        model.refreshKeyStatus()
+        await model.refreshKeyStatus()
         #expect(model.keyStatus[.anthropic] == .missing)
         let sentinel = "sk-SENTINEL-0123456789abcdef"
 
-        #expect(model.saveKey(sentinel, for: .anthropic) == nil)
+        #expect(await model.saveKey(sentinel, for: .anthropic) == nil)
 
         #expect(keys.storedKey(for: .anthropic) == sentinel)
         #expect(model.keyStatus[.anthropic] == .saved)
@@ -344,12 +513,12 @@ import Testing
         #expect(!dumped.contains("SENTINEL"))
     }
 
-    @Test func anInvalidKeyIsRefusedAndTheSavedOneStays() {
+    @Test func anInvalidKeyIsRefusedAndTheSavedOneStays() async {
         let keys = FakeKeyStore(saved: [.anthropic])
         let model = advisor(FakeAdviceEngine(), keys: keys)
-        model.refreshKeyStatus()
+        await model.refreshKeyStatus()
 
-        let failure = model.saveKey("not a key SENTINEL", for: .anthropic)
+        let failure = await model.saveKey("not a key SENTINEL", for: .anthropic)
 
         #expect(failure == AdviceFailure.invalidKey.message)
         #expect(failure?.contains("SENTINEL") == false)
@@ -357,22 +526,60 @@ import Testing
         #expect(keys.storedKey(for: .anthropic) == "saved-before-the-test")
     }
 
-    @Test func removingAKey() {
+    /// The Keychain can hold a check while it asks the user. The window must
+    /// stay usable, and the late answer must not undo what happened since.
+    @Test func aSlowKeyCheckNeitherBlocksNorReplacesANewerStatus() async throws {
+        let keys = SlowKeyStore()
+        let model = AdvisorModel(engine: FakeAdviceEngine(), keyStore: keys, preferencesStore: InMemoryPreferences())
+        let check = Task { await model.refreshKeyStatus() }
+        try await waitUntil { keys.isChecking }
+        // Had the check held the main actor, it would have ended by now.
+        #expect(model.keyStatus[.anthropic] == nil)
+
+        #expect(await model.saveKey("sk-new", for: .anthropic) == nil)
+        #expect(model.keyStatus[.anthropic] == .saved)
+        keys.release()
+        await check.value
+
+        #expect(model.keyStatus[.anthropic] == .saved)
+    }
+
+    @Test func onlyOneKeyChangeRunsAtATime() async throws {
+        let keys = SlowKeyStore()
+        let model = AdvisorModel(engine: FakeAdviceEngine(), keyStore: keys, preferencesStore: InMemoryPreferences())
+        let first = Task { await model.saveKey(SlowKeyStore.heldKey, for: .anthropic) }
+        try await waitUntil { keys.recordedChanges.count == 1 }
+        #expect(model.changingKey == [.anthropic])
+
+        #expect(await model.saveKey("sk-second", for: .anthropic) == "Another change to this key is still in progress.")
+        await model.deleteKey(for: .anthropic)
+        #expect(await model.saveKey("sk-other", for: .openAI) == nil)
+        keys.release()
+        #expect(await first.value == nil)
+
+        #expect(keys.recordedChanges == [SlowKeyStore.heldKey, "sk-other"])
+        #expect(model.keyStatus[.anthropic] == .saved)
+        #expect(model.changingKey.isEmpty)
+        await model.deleteKey(for: .anthropic)
+        #expect(model.keyStatus[.anthropic] == .missing)
+    }
+
+    @Test func removingAKey() async {
         let keys = FakeKeyStore(saved: [.openAI])
         let model = advisor(FakeAdviceEngine(), keys: keys)
 
-        model.deleteKey(for: .openAI)
+        await model.deleteKey(for: .openAI)
 
         #expect(keys.storedKey(for: .openAI) == nil)
         #expect(model.keyStatus[.openAI] == .missing)
     }
 
-    @Test func aKeyStoreFailureIsShownAsTheStatus() {
+    @Test func aKeyStoreFailureIsShownAsTheStatus() async {
         let keys = FakeKeyStore()
         keys.failure = .failed("The keychain returned status -25308.")
         let model = advisor(FakeAdviceEngine(), keys: keys)
 
-        model.refreshKeyStatus()
+        await model.refreshKeyStatus()
 
         #expect(model.keyStatus[.anthropic] == .failed("The keychain returned status -25308."))
     }

@@ -14,10 +14,7 @@ final class FakeAdviceEngine: AdviceEngine {
         var returned = 0
     }
 
-    let providers = [
-        AdviceProvider(id: .anthropic, name: "Anthropic Claude", defaultModel: "claude-test-default"),
-        AdviceProvider(id: .openAI, name: "OpenAI", defaultModel: "openai-test-default"),
-    ]
+    let providers: [AdviceProvider]
     /// Built-in risk by file name.
     let rules: [String: AdviceRisk]
     /// Answer risk by file name; a name missing here gets no answer.
@@ -37,6 +34,10 @@ final class FakeAdviceEngine: AdviceEngine {
     private let calls = Mutex(Calls())
 
     init(
+        providers: [AdviceProvider] = [
+            AdviceProvider(id: .anthropic, name: "Anthropic Claude", defaultModel: "claude-test-default"),
+            AdviceProvider(id: .openAI, name: "OpenAI", defaultModel: "openai-test-default"),
+        ],
         rules: [String: AdviceRisk] = [:],
         answers: [String: AdviceRisk] = [:],
         privateNames: Set<String> = [],
@@ -46,6 +47,7 @@ final class FakeAdviceEngine: AdviceEngine {
         holdsFirstSend: Bool = false,
         unsentAnswers: [URL] = []
     ) {
+        self.providers = providers
         self.holdsFirstSend = holdsFirstSend
         self.unsentAnswers = unsentAnswers
         self.rules = rules
@@ -156,6 +158,41 @@ final class FakeKeyStore: AdviceKeyStore, CustomReflectable {
 }
 
 extension FakeKeyStore: @unchecked Sendable {}
+
+/// Holds every check, and the save of `heldKey`, until `release()`. Checks
+/// then report no key.
+final class SlowKeyStore: AdviceKeyStore {
+    static let heldKey = "sk-held"
+    private let checking = Mutex(false)
+    private let changes = Mutex<[String]>([])
+    private let released = Mutex(false)
+
+    var isChecking: Bool { checking.withLock { $0 } }
+    func release() { released.withLock { $0 = true } }
+
+    /// Saved keys and "removed", in the order they were asked for.
+    var recordedChanges: [String] { changes.withLock { $0 } }
+
+    private func wait() {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !released.withLock({ $0 }), ContinuousClock.now < deadline { usleep(1_000) }
+    }
+
+    func hasKey(for provider: AdviceProviderID) throws(AdviceFailure) -> Bool {
+        checking.withLock { $0 = true }
+        wait()
+        return false
+    }
+
+    func saveKey(_ text: String, for provider: AdviceProviderID) throws(AdviceFailure) {
+        changes.withLock { $0.append(text) }
+        if text == Self.heldKey { wait() }
+    }
+
+    func deleteKey(for provider: AdviceProviderID) throws(AdviceFailure) {
+        changes.withLock { $0.append("removed") }
+    }
+}
 
 final class InMemoryPreferences: AdvicePreferencesStore {
     private let stored: Mutex<AdvicePreferences>

@@ -47,9 +47,9 @@ public struct ContentView: View {
         .modifier(AdvisorPresentation(advisor: model.advisor))
         .modifier(CleanupPresentation(cleanup: model.cleanup, advisor: model.advisor))
         .task {
-            model.advisor?.refreshKeyStatus()
             await model.refreshCapacity()
         }
+        .task { await model.advisor?.refreshKeyStatus() }
     }
 }
 
@@ -59,11 +59,21 @@ private struct SelectionInspector: View {
     let model: ScanModel
     let advisor: AdvisorModel
 
+    private var rows: [ItemRow] { model.itemRows.filter { model.selectedItems.contains($0.id) } }
+    private var categoryName: String { model.selectedCategory?.title ?? "" }
+
     var body: some View {
-        AdviceInspector(
-            advisor: advisor,
-            rows: model.itemRows.filter { model.selectedItems.contains($0.id) },
-            categoryName: model.selectedCategory?.title ?? "")
+        AdviceInspector(advisor: advisor, rows: rows, categoryName: categoryName)
+            .onAppear(perform: refresh)
+            .onChange(of: model.selectedItems) { refresh() }
+            // The advice says whether the app that owns an item is running.
+            // The launch and quit notifications skip apps without a Dock
+            // icon, such as Docker; this list includes them.
+            .onReceive(NSWorkspace.shared.publisher(for: \.runningApplications, options: [.new])) { _ in refresh() }
+    }
+
+    private func refresh() {
+        advisor.refreshBuiltIn(rows.map { $0.subject(categoryName: categoryName) })
     }
 }
 
