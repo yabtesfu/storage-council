@@ -10,6 +10,7 @@ public struct AnthropicClient: ProviderClient {
     public let provider = ProviderID.anthropic
 
     static let endpoint = URL(string: "https://api.anthropic.com/v1/messages")!
+    static let models = URL(string: "https://api.anthropic.com/v1/models")!
     /// The API version header. It selects the request and reply format.
     static let apiVersion = "2026-10-21"
     static let timeout = ReplyBudget.timeout
@@ -56,12 +57,18 @@ public struct AnthropicClient: ProviderClient {
 
     public func httpRequest(for request: PreparedRequest, key: APIKey) throws(AdvisorError) -> HTTPRequest {
         let body = try body(for: request)
-        return key.withValue { value in
-            HTTPRequest(
-                url: Self.endpoint, method: "POST",
-                headers: ["content-type": "application/json", "x-api-key": value, "anthropic-version": Self.apiVersion,
-                          "user-agent": "StorageCouncil", "accept-language": "en"],
-                body: body, timeout: Self.timeout)
+        let headers = headers(key).merging(["content-type": "application/json"]) { $1 }
+        return HTTPRequest(url: Self.endpoint, method: "POST", headers: headers, body: body, timeout: Self.timeout)
+    }
+
+    public func modelLookup(_ model: String, key: APIKey) -> HTTPRequest? {
+        guard let url = ModelLookup.url(Self.models, model: model) else { return nil }
+        return HTTPRequest(url: url, method: "GET", headers: headers(key), body: Data(), timeout: ModelLookup.timeout)
+    }
+
+    private func headers(_ key: APIKey) -> [String: String] {
+        key.withValue { value in
+            ["x-api-key": value, "anthropic-version": Self.apiVersion, "user-agent": "StorageCouncil", "accept-language": "en"]
         }
     }
 

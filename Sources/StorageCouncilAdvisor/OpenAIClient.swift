@@ -14,6 +14,7 @@ public struct OpenAIClient: ProviderClient {
     public let provider = ProviderID.openAI
 
     static let endpoint = URL(string: "https://api.openai.com/v1/responses")!
+    static let models = URL(string: "https://api.openai.com/v1/models")!
     static let timeout = ReplyBudget.timeout
 
     public init() {}
@@ -55,12 +56,18 @@ public struct OpenAIClient: ProviderClient {
 
     public func httpRequest(for request: PreparedRequest, key: APIKey) throws(AdvisorError) -> HTTPRequest {
         let body = try body(for: request)
-        return key.withValue { value in
-            HTTPRequest(
-                url: Self.endpoint, method: "POST",
-                headers: ["content-type": "application/json", "authorization": "Bearer " + value,
-                          "user-agent": "StorageCouncil", "accept-language": "en"],
-                body: body, timeout: Self.timeout)
+        let headers = headers(key).merging(["content-type": "application/json"]) { $1 }
+        return HTTPRequest(url: Self.endpoint, method: "POST", headers: headers, body: body, timeout: Self.timeout)
+    }
+
+    public func modelLookup(_ model: String, key: APIKey) -> HTTPRequest? {
+        guard let url = ModelLookup.url(Self.models, model: model) else { return nil }
+        return HTTPRequest(url: url, method: "GET", headers: headers(key), body: Data(), timeout: ModelLookup.timeout)
+    }
+
+    private func headers(_ key: APIKey) -> [String: String] {
+        key.withValue { value in
+            ["authorization": "Bearer " + value, "user-agent": "StorageCouncil", "accept-language": "en"]
         }
     }
 

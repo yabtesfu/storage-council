@@ -12,6 +12,8 @@ final class FakeAdviceEngine: AdviceEngine {
         var sawCancellation = false
         /// Sends that returned answers.
         var returned = 0
+        /// Key checks, as "provider model".
+        var keyChecks: [String] = []
     }
 
     let providers: [AdviceProvider]
@@ -29,6 +31,11 @@ final class FakeAdviceEngine: AdviceEngine {
     let holdsFirstSend: Bool
     /// Answers that name items the request did not send.
     let unsentAnswers: [URL]
+    /// The outcome of each key check, in order; the last one repeats.
+    let keyChecks: [Result<AdviceKeyCheck, AdviceFailure>]
+    /// Holds the first key check until `releaseFirstKeyCheck()`.
+    let holdsFirstKeyCheck: Bool
+    private let firstKeyCheckReleased = Mutex(false)
     private let firstSendReleased = Mutex(false)
     let answerDate = Date(timeIntervalSince1970: 1_800_000_000)
     private let calls = Mutex(Calls())
@@ -45,8 +52,12 @@ final class FakeAdviceEngine: AdviceEngine {
         prepareFailure: AdviceFailure? = nil,
         waitsForCancellation: Bool = false,
         holdsFirstSend: Bool = false,
-        unsentAnswers: [URL] = []
+        unsentAnswers: [URL] = [],
+        keyChecks: [Result<AdviceKeyCheck, AdviceFailure>] = [.success(.works)],
+        holdsFirstKeyCheck: Bool = false
     ) {
+        self.keyChecks = keyChecks
+        self.holdsFirstKeyCheck = holdsFirstKeyCheck
         self.providers = providers
         self.holdsFirstSend = holdsFirstSend
         self.unsentAnswers = unsentAnswers
@@ -62,6 +73,21 @@ final class FakeAdviceEngine: AdviceEngine {
 
     func releaseFirstSend() {
         firstSendReleased.withLock { $0 = true }
+    }
+
+    func releaseFirstKeyCheck() {
+        firstKeyCheckReleased.withLock { $0 = true }
+    }
+
+    func checkKey(for provider: AdviceProviderID, model: String) async throws(AdviceFailure) -> AdviceKeyCheck {
+        let count = calls.withLock { calls in
+            calls.keyChecks.append("\(provider.rawValue) \(model)")
+            return calls.keyChecks.count
+        }
+        if holdsFirstKeyCheck && count == 1 {
+            while !firstKeyCheckReleased.withLock({ $0 }) { await Task.yield() }
+        }
+        return try keyChecks[min(count, keyChecks.count) - 1].get()
     }
 
     func builtInAdvice(for subject: AdviceSubject) -> BuiltInAdvice? {
