@@ -75,6 +75,16 @@ struct AdvisorAdapter: AdviceEngine {
         return Dictionary(zip(preview.sentItems, verdicts.map(AdviceVerdict.init)), uniquingKeysWith: { first, _ in first })
     }
 
+    /// Off the main actor for the same reason as `send`.
+    @concurrent
+    func checkKey(for provider: AdviceProviderID, model: String) async throws(AdviceFailure) -> AdviceKeyCheck {
+        do {
+            return AdviceKeyCheck(try await service.checkKey(for: ProviderID(provider), model: model))
+        } catch {
+            throw AdviceFailure(error)
+        }
+    }
+
     private static func provider(_ id: AdviceProviderID) -> AdviceProvider {
         let provider = ProviderID(id)
         return AdviceProvider(id: id, name: provider.displayName, defaultModel: provider.defaultModel)
@@ -193,6 +203,17 @@ extension AdviceRisk {
     }
 }
 
+extension AdviceKeyCheck {
+    init(_ check: KeyCheck) {
+        self = switch check {
+        case .works: .works
+        case .modelUnavailable: .modelUnavailable
+        case .notAccepted: .notAccepted
+        case .forbidden: .forbidden
+        }
+    }
+}
+
 extension AdviceConfidence {
     init(_ confidence: Confidence) {
         self = switch confidence {
@@ -249,13 +270,13 @@ extension AdviceFailure {
         case .missingAPIKey(let provider): .missingKey(AdviceProviderID(provider))
         case .keyStoreFailed(let failure): AdviceFailure(failure)
         // The module reports a wrong key and a key without permission alike.
-        case .rejectedKey: .failed("\(error) Check the key in Settings, and what the provider allows it to do.")
+        case .rejectedKey: .refusedKey("\(error) Check the key in Settings, and what the provider allows it to do.")
         case .http(_, status: 404, errorType: _): .failed("\(error) Check the model name in Settings.")
         case .malformedAnswer: .failed("The answer could not be read, so none of it was used. Try again.")
         // Both can also happen after the request has left the Mac.
         case .offline: .failed("The connection failed. Check that the Mac is online.")
         case .transportFailed: .failed("The request did not complete.")
-        case .emptyRequest, .rateLimited, .providerUnavailable, .http, .timedOut, .cancelled, .refused, .truncated:
+        case .emptyRequest, .invalidModel, .rateLimited, .providerUnavailable, .http, .timedOut, .cancelled, .refused, .truncated:
             .failed(error.description)
         }
     }

@@ -279,6 +279,8 @@ private struct Harness {
         let failure = await #expect(throws: AdviceFailure.self) { try await harness.adapter.send(shown) }
 
         #expect(failure?.message == message)
+        // Told apart, so that Settings stops saying the key works.
+        #expect((failure == .refusedKey(message)) == message.contains("did not accept"))
         #expect(!String(reflecting: failure).contains("SENTINEL"))
     }
 
@@ -327,6 +329,27 @@ private struct Harness {
         for provider in Harness().adapter.providers {
             let option = AdviceModelList.models(for: provider).all.first { $0.id == provider.defaultModel }
             #expect(option?.price != nil, "\(provider.defaultModel) is missing from the list")
+        }
+    }
+
+    @Test(arguments: [(200, AdviceKeyCheck.works), (401, .notAccepted), (403, .forbidden), (404, .modelUnavailable)])
+    func aKeyCheckSendsTheModelAndNoBody(_ status: Int, _ expected: AdviceKeyCheck) async throws {
+        let harness = Harness(.success(HTTPResponse(status: status, body: Data(#"{"error":{"code":"invalid_api_key"}}"#.utf8))))
+
+        #expect(try await harness.adapter.checkKey(for: .openAI, model: "gpt-6-luna") == expected)
+
+        let request = try #require(harness.transport.requests.first)
+        #expect(harness.transport.requests.count == 1)
+        #expect(request.url.absoluteString == "https://api.openai.com/v1/models/gpt-6-luna")
+        #expect(request.body.isEmpty)
+    }
+
+    @Test func aKeyCheckWithoutAKeyOrConnectionFails() async {
+        await #expect(throws: AdviceFailure.missingKey(.anthropic)) {
+            try await Harness(keys: MemoryKeyStore()).adapter.checkKey(for: .anthropic, model: "m")
+        }
+        await #expect(throws: AdviceFailure.failed("The connection failed. Check that the Mac is online.")) {
+            try await Harness(.failure(.offline)).adapter.checkKey(for: .anthropic, model: "m")
         }
     }
 

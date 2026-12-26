@@ -13,6 +13,10 @@ public protocol ProviderClient: Sendable {
 
     func httpRequest(for request: PreparedRequest, key: APIKey) throws(AdvisorError) -> HTTPRequest
 
+    /// Asks about one model, to learn whether the key works. It carries the
+    /// key and the model's ID, and no body. `nil` when the ID cannot name a model.
+    func modelLookup(_ model: String, key: APIKey) -> HTTPRequest?
+
     /// The answer text of a reply, or the error the status or the reply stands for.
     func answerText(from response: HTTPResponse) throws(AdvisorError) -> String
 }

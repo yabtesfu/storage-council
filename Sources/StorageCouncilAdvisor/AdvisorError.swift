@@ -21,6 +21,8 @@ public enum MalformedAnswer: Equatable, Sendable {
 /// response, because a provider can echo part of a key in its own message.
 public enum AdvisorError: Error, Equatable, Sendable, CustomStringConvertible {
     case emptyRequest
+    /// The model's ID cannot be one, so nothing was sent.
+    case invalidModel
     case missingAPIKey(ProviderID)
     case keyStoreFailed(KeyStoreError)
     /// 401 or 403: the provider did not accept the key.
@@ -43,6 +45,7 @@ public enum AdvisorError: Error, Equatable, Sendable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .emptyRequest: "There is nothing to send."
+        case .invalidModel: "The model's ID is not valid, so nothing was sent."
         case .missingAPIKey(let provider): "No API key is saved for \(provider.displayName)."
         case .keyStoreFailed(let failure): "The key store failed: \(failure)."
         case .rejectedKey(let provider): "\(provider.displayName) did not accept the API key."

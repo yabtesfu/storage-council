@@ -9,8 +9,8 @@ public struct HTTPRequest: Sendable, CustomStringConvertible, CustomDebugStringC
     public let body: Data
     public let timeout: TimeInterval
 
-    /// Internal so that only the provider clients, which build a body from a
-    /// prepared request, can make one.
+    /// Internal so that only the provider clients can make one. Their bodies
+    /// come from a prepared request, or are empty.
     init(url: URL, method: String, headers: [String: String], body: Data, timeout: TimeInterval) {
         self.url = url
         self.method = method

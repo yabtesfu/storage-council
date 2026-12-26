@@ -4,8 +4,10 @@ import Observation
 /// The advisor's state for the window: advice per item, the request waiting
 /// for confirmation, and the provider settings.
 ///
-/// Nothing is sent except by `confirmSend(_:)`, which the confirmation
-/// sheet's Send button calls with the id of the request the sheet shows.
+/// Nothing about an item is sent except by `confirmSend(_:)`, which the
+/// confirmation sheet's Send button calls with the id of the request the
+/// sheet shows. The only other request is `checkKey(for:)`, which the key
+/// buttons in Settings call; it sends the key and the model's ID.
 @MainActor
 @Observable
 public final class AdvisorModel {
@@ -22,7 +24,14 @@ public final class AdvisorModel {
         case failed(String)
     }
 
-    // Private so that `confirmSend` stays the only way anything is sent.
+    /// The outcome of the last check of a saved key.
+    public enum KeyCheckResult: Equatable {
+        case checked(AdviceKeyCheck)
+        /// The check did not finish, so it says nothing about the key.
+        case failed(String)
+    }
+
+    // Private so that items are sent only by `confirmSend`.
     private let engine: any AdviceEngine
     private let keyStore: any AdviceKeyStore
     private let preferencesStore: any AdvicePreferencesStore
@@ -49,6 +58,14 @@ public final class AdvisorModel {
     /// Providers whose key is being saved or removed. One change at a time,
     /// so a change held by a Keychain prompt cannot overwrite a later one.
     public private(set) var changingKey: Set<AdviceProviderID> = []
+    /// Why the last pasted key was not saved. Kept here because the Keychain
+    /// can answer after the user has left the screen that saved it.
+    public private(set) var saveFailures: [AdviceProviderID: String] = [:]
+    /// The latest finished check per provider, with the model it asked about.
+    private var keyChecks: [AdviceProviderID: (model: String, result: KeyCheckResult)] = [:]
+    /// The check in flight per provider, with its model. Saving or removing the key drops the
+    /// entry, so an answer about the old key is not shown for the new one.
+    private var checking: [AdviceProviderID: (id: UUID, model: String)] = [:]
     public var preferences: AdvicePreferences {
         didSet { if preferences != oldValue { preferencesStore.save(preferences) } }
     }
@@ -248,6 +265,8 @@ public final class AdvisorModel {
             for url in request.sentItems { failures[url] = failure.message }
             if pendingRequest?.id == request.id { sendState = .failed(failure.message) }
             if case .missingKey(let provider) = failure { keyStatus[provider] = .missing }
+            // A check that passed earlier no longer holds.
+            if case .refusedKey = failure { keyChecks[request.provider.id] = nil }
         }
     }
 
@@ -299,19 +318,27 @@ public final class AdvisorModel {
     public func saveKey(_ text: String, for provider: AdviceProviderID) async -> String? {
         guard changingKey.insert(provider).inserted else { return "Another change to this key is still in progress." }
         defer { changingKey.remove(provider) }
+        saveFailures[provider] = nil
         do {
             try await Self.inBackground { [keyStore] () throws(AdviceFailure) in try keyStore.saveKey(text, for: provider) }
             _ = startKeyOperation(for: provider)
+            forgetCheck(for: provider)
             keyStatus[provider] = .saved
             return nil
         } catch {
+            saveFailures[provider] = error.message
             return error.message
         }
+    }
+
+    func dismissSaveFailure(for provider: AdviceProviderID) {
+        saveFailures[provider] = nil
     }
 
     public func deleteKey(for provider: AdviceProviderID) async {
         guard changingKey.insert(provider).inserted else { return }
         defer { changingKey.remove(provider) }
+        saveFailures[provider] = nil
         let status: KeyStatus
         do {
             try await Self.inBackground { [keyStore] () throws(AdviceFailure) in try keyStore.deleteKey(for: provider) }
@@ -320,6 +347,57 @@ public final class AdvisorModel {
             status = .failed(error.message)
         }
         _ = startKeyOperation(for: provider)
+        forgetCheck(for: provider)
         keyStatus[provider] = status
+    }
+
+    // MARK: Checking a key
+
+    /// The last check, if it was about the model chosen now.
+    func keyCheck(for provider: AdviceProvider) -> KeyCheckResult? {
+        guard let last = keyChecks[provider.id], last.model == model(for: provider) else { return nil }
+        return last.result
+    }
+
+    /// Whether a check about the model chosen now is running.
+    func isCheckingKey(for provider: AdviceProvider) -> Bool { checking[provider.id]?.model == model(for: provider) }
+
+    /// Stores a pasted key and checks it at once. `saved` runs between the
+    /// two; after a failure to save, neither it nor the check does.
+    func saveAndCheckKey(_ text: String, for provider: AdviceProvider, saved: () -> Void) async {
+        guard await saveKey(text, for: provider.id) == nil else { return }
+        saved()
+        await checkKey(for: provider)
+    }
+
+    /// Asks the provider whether the saved key works with the chosen model.
+    /// Called only when the user presses a button that says it checks the key.
+    /// It replaces a running check about another model.
+    func checkKey(for provider: AdviceProvider) async {
+        guard !isCheckingKey(for: provider), !changingKey.contains(provider.id) else { return }
+        let id = UUID()
+        let model = model(for: provider)
+        checking[provider.id] = (id, model)
+        keyChecks[provider.id] = nil
+        let result: KeyCheckResult
+        do {
+            result = .checked(try await engine.checkKey(for: provider.id, model: model))
+        } catch .missingKey {
+            guard checking[provider.id]?.id == id else { return }
+            forgetCheck(for: provider.id)
+            _ = startKeyOperation(for: provider.id)
+            keyStatus[provider.id] = .missing
+            return
+        } catch {
+            result = .failed(error.message)
+        }
+        guard checking[provider.id]?.id == id else { return }
+        checking[provider.id] = nil
+        keyChecks[provider.id] = (model, result)
+    }
+
+    private func forgetCheck(for provider: AdviceProviderID) {
+        checking[provider] = nil
+        keyChecks[provider] = nil
     }
 }

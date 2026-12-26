@@ -245,6 +245,8 @@ public enum AdviceFailure: Error, Equatable, Sendable {
     case missingKey(AdviceProviderID)
     case tooManyItems(limit: Int)
     case invalidKey
+    /// The provider did not accept the saved key for a request.
+    case refusedKey(String)
     case failed(String)
 
     public var message: String {
@@ -252,9 +254,19 @@ public enum AdviceFailure: Error, Equatable, Sendable {
         case .missingKey: "No API key is saved for this provider. Add one in Settings."
         case .tooManyItems(let limit): "One request can ask about at most \(limit) items. Select fewer items."
         case .invalidKey: "That does not look like an API key. Paste the whole key, without spaces."
-        case .failed(let message): message
+        case .refusedKey(let message), .failed(let message): message
         }
     }
+}
+
+/// What a provider said about a saved key and one model.
+public enum AdviceKeyCheck: Equatable, Sendable {
+    case works
+    /// The key is good, but not for this model.
+    case modelUnavailable
+    case notAccepted
+    /// The provider refused the check although it did not call the key wrong.
+    case forbidden
 }
 
 /// Built-in rules, request preparation and sending, behind one interface.
@@ -267,6 +279,9 @@ public protocol AdviceEngine: Sendable {
     /// Transmits the prepared request and nothing else. One verdict per sent
     /// item, keyed by the item's URL.
     func send(_ preview: AdviceRequestPreview) async throws(AdviceFailure) -> [URL: AdviceVerdict]
+    /// Asks the provider whether the saved key works with the model. Sends
+    /// the key and the model's ID, and nothing about any item.
+    func checkKey(for provider: AdviceProviderID, model: String) async throws(AdviceFailure) -> AdviceKeyCheck
 }
 
 /// Where API keys live. Production uses the Keychain; tests use a fake.

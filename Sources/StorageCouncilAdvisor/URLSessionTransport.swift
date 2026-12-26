@@ -33,7 +33,7 @@ public struct URLSessionTransport: HTTPTransport {
 
         var urlRequest = URLRequest(url: request.url, timeoutInterval: request.timeout)
         urlRequest.httpMethod = request.method
-        urlRequest.httpBody = request.body
+        if !request.body.isEmpty { urlRequest.httpBody = request.body }
         for (name, value) in request.headers { urlRequest.setValue(value, forHTTPHeaderField: name) }
 
         do {
