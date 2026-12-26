@@ -97,7 +97,7 @@ struct ConfirmationStage: View {
             }
 
             if !proposal.refusals.isEmpty {
-                RefusalList(proposal: proposal)
+                RefusalList(proposal: proposal, close: cleanup.dismiss)
             }
 
             HStack {
@@ -183,6 +183,8 @@ private struct NestedList: View {
 
 private struct RefusalList: View {
     let proposal: CleanupProposal
+    let close: () -> Void
+    @Environment(SettingsPresenter.self) private var settings: SettingsPresenter?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -203,12 +205,16 @@ private struct RefusalList: View {
             .fixedSize(horizontal: false, vertical: true)
             if proposal.refusesIneligibleItems {
                 HStack(spacing: 4) {
-                    Text("Folders whose contents may be moved are chosen in Settings.")
+                    Text("You allow folders in Settings, which closes this check.")
                         .foregroundStyle(.secondary)
-                    SettingsLink {
-                        Text("Open Settings…")
+                    if let settings {
+                        Button("Choose Folders…") {
+                            // Settings follows once this sheet has closed.
+                            settings.show(.cleanup)
+                            close()
+                        }
+                        .buttonStyle(.link)
                     }
-                    .buttonStyle(.link)
                 }
                 .font(.callout)
             }
@@ -251,7 +257,7 @@ struct ResultStage: View {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: summary.moved.isEmpty ? "exclamationmark.triangle" : "trash")
                     .font(.largeTitle)
-                    .foregroundStyle(summary.moved.isEmpty ? .orange : .secondary)
+                    .foregroundStyle(.secondary)
                     .symbolEffect(.bounce, value: reduceMotion ? false : appeared)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {

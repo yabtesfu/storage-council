@@ -11,9 +11,18 @@ struct StorageCouncilApp: App {
         // Suppressed so that a launch at login stays in the menu bar; the
         // delegate opens it for every other launch.
         Window("Storage Council", id: MainWindow.id) {
-            ContentView(model: delegate.model)
-                .frame(minWidth: 760, minHeight: 480)
+            ContentView(model: delegate.model, alerts: delegate.alerts, loginItem: delegate.loginItem, settings: delegate.settings)
+                .frame(minWidth: 1000, minHeight: 580)
                 .showsDockIcon()
+        }
+        .defaultSize(width: 1080, height: 700)
+        // Settings opens over the main window, not in a window of its own,
+        // so it stays with the app in full screen.
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { delegate.settings.show(in: delegate.opener, of: delegate.model) }
+                    .keyboardShortcut(",")
+            }
         }
         .defaultLaunchBehavior(.suppressed)
         // A window restored from the last session would appear at login.
@@ -28,14 +37,9 @@ struct StorageCouncilApp: App {
         .restorationBehavior(.disabled)
 
         MenuBarExtra {
-            MenuBarMenu(alerts: delegate.alerts, history: delegate.history, opener: delegate.opener)
+            MenuBarMenu(alerts: delegate.alerts, history: delegate.history, opener: delegate.opener, settings: delegate.settings, model: delegate.model)
         } label: {
             MenuBarLabel(opener: delegate.opener)
-        }
-
-        Settings {
-            SettingsView(model: delegate.model, alerts: delegate.alerts, loginItem: delegate.loginItem)
-                .showsDockIcon()
         }
     }
 }
@@ -47,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let alerts = AlertsModel.production()
     let loginItem = LoginItemModel.production()
     let opener = MainWindowOpener()
+    let settings = SettingsPresenter()
     // The notification center holds its delegate weakly.
     private var clickHandler: NotificationClickHandler?
 
@@ -70,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Opening the app again, from Finder, Spotlight or the Dock, shows the
-    /// main window, even when History or Settings is the only one open.
+    /// main window, even when History is the only one open.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         opener.open()
         // Handled here, so AppKit does not reopen a window of its own choice.

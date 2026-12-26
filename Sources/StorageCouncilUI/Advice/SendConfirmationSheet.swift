@@ -44,35 +44,43 @@ struct SendConfirmationSheet: View {
             if request.isEmpty {
                 Label("Every selected item stays on this Mac, so there is nothing to send. The reasons are listed below. Built-in rules still judge these items.", systemImage: "lock")
                     .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(.secondary.opacity(0.12)))
+                    .background(RoundedRectangle(cornerRadius: 8).fill(.secondary.opacity(0.12)))
             } else {
                 Table(request.rows) {
-                    TableColumn("Name") { row in
-                        Text(row.name).lineLimit(1).truncationMode(.middle)
-                    }
-                    TableColumn("Path as sent") { row in
-                        Text(row.path).monospaced().lineLimit(1).truncationMode(.middle)
+                    TableColumn("Name and path as sent") { row in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(row.name).lineLimit(1).truncationMode(.middle)
+                            Text(row.path)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .padding(.vertical, 2)
+                        .help(row.path)
                     }
                     TableColumn("Type") { row in
                         Text(row.isFolder ? "Folder" : "File")
                     }
-                    .width(min: 44, ideal: 50, max: 60)
+                    .width(48)
                     TableColumn("Size") { row in
                         Text(formatted(row.sizeBytes)).monospacedDigit()
                     }
-                    .width(min: 60, ideal: 72, max: 90)
+                    .width(66)
                     TableColumn("Modified") { row in
                         Text(row.modified?.formatted(date: .abbreviated, time: .omitted) ?? "Not sent")
                             .foregroundStyle(row.modified == nil ? .tertiary : .primary)
                     }
-                    .width(min: 80, ideal: 96, max: 120)
+                    .width(88)
                     TableColumn("Created") { row in
                         Text(row.created?.formatted(date: .abbreviated, time: .omitted) ?? "Not sent")
                             .foregroundStyle(row.created == nil ? .tertiary : .primary)
                     }
-                    .width(min: 80, ideal: 96, max: 120)
+                    .width(88)
                 }
-                .frame(minHeight: 120, idealHeight: 180)
+                .alternatingRowBackgrounds(.disabled)
+                // As tall as its rows, up to five; more rows scroll.
+                .frame(height: 34 + CGFloat(min(request.rows.count, 5)) * 42)
             }
 
             if request.isEmpty {
@@ -125,7 +133,7 @@ struct SendConfirmationSheet: View {
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: isSending)
         }
         .padding(20)
-        .frame(minWidth: 620, idealWidth: 680, minHeight: 380)
+        .frame(width: 640)
         .interactiveDismissDisabled(isSending)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: advisor.sendState)
     }
@@ -150,7 +158,7 @@ struct SendConfirmationSheet: View {
     private var subtitle: String {
         switch advisor.sendState {
         case .idle:
-            "This request has not been sent. If you press Send, only the text below (names, folder paths, sizes, types and dates), the model name, this app's name, technical settings such as the reply length limit, and your API key leave this Mac. File contents are never sent."
+            "Nothing has been sent yet. Send shares only the text below (names, folder paths, sizes, types and dates), the model name, this app's name, technical settings such as the reply length limit, and your API key. File contents are never sent."
         case .sending:
             "Sending the text below to \(request.provider.name). Stop stops waiting for the answer; the text may already have reached \(request.provider.name)."
         case .failed:

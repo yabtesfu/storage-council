@@ -22,7 +22,7 @@ struct GeneralSettingsView: View {
         .onAppear(perform: refresh)
     }
 
-    /// Picks up changes made in System Settings while this window was open.
+    /// Picks up changes made in System Settings while this pane was open.
     private func refresh() {
         loginItem?.refresh()
         if let alerts { Task { await alerts.refreshAuthorization() } }
@@ -31,6 +31,12 @@ struct GeneralSettingsView: View {
 
 private struct NotificationSection: View {
     let alerts: AlertsModel
+    @Environment(\.openURL) private var openURL
+
+    /// Opens the Notifications pane and changes nothing. The identifier is
+    /// the bundle identifier of NotificationsSettings.appex, which allows
+    /// this URL scheme (checked on macOS 27.3).
+    private static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!
 
     var body: some View {
         Section {
@@ -38,8 +44,12 @@ private struct NotificationSection: View {
                 get: { alerts.notifies },
                 set: { isOn in Task { await alerts.setNotifies(isOn) } }))
             if alerts.authorization == .denied {
-                Label("Notifications for Storage Council are turned off in System Settings > Notifications.", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Label("Turned off in System Settings > Notifications.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Open Notifications") { openURL(Self.settingsURL) }
+                }
             }
             if let failure = alerts.permissionFailure {
                 Label("macOS could not ask for permission to notify: \(failure)", systemImage: "exclamationmark.triangle")
@@ -52,7 +62,7 @@ private struct NotificationSection: View {
         } header: {
             Text("Notifications")
         } footer: {
-            Text("While Storage Council runs, in its window or the menu bar, it reads free space every 15 minutes and when the Mac wakes. It notifies once when free space falls below 20 GB and again below 10 GB, and not again until free space is 2 GB above that limit.")
+            Text("You are told once when free space falls below 20 GB, and once more below 10 GB. A limit counts again after free space rises 2 GB above it. Storage Council checks every 15 minutes while it runs, and when the Mac wakes.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -86,7 +96,7 @@ private struct LoginSection: View {
         } header: {
             Text("Login")
         } footer: {
-            Text("At login Storage Council starts in the menu bar only. It opens no window and does not scan.")
+            Text("Starts in the menu bar only, with no window and no scan.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

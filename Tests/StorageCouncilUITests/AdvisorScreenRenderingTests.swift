@@ -59,6 +59,9 @@ struct AdvisorScreenRenderingTests {
         let rows = rows(advisor)
         var result = ScanResult(root: URL(fileURLWithPath: "/System/Volumes/Data"))
         result.largestItems[.developerFiles] = items
+        var total = SizeTotal()
+        total.add(logical: 160_000_000_000, allocated: 160_000_000_000)
+        result.categories[.developerFiles] = total
         return HStack(spacing: 0) {
             CategoryDetail(category: .developerFiles, result: result, rows: rows, selection: .constant([rows[selected].id]),
                            sortOrder: .constant([KeyPathComparator(\ItemRow.size, order: .reverse)]),
@@ -110,7 +113,6 @@ struct AdvisorScreenRenderingTests {
 
         let model = await advisor()
         try renderPNG(AdviceInspector(advisor: model, rows: rows(model), categoryName: "Developer files"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-several")
-        try renderPNG(AdviceInspector(advisor: model, rows: [], categoryName: "Developer files"), size: CGSize(width: 330, height: 420), to: output, as: "inspector-none")
     }
 
     @Test func confirmationSheet() async throws {
@@ -140,13 +142,19 @@ struct AdvisorScreenRenderingTests {
     }
 
     @Test func settings() async throws {
-        try renderPNG(AdvisorSettingsView(advisor: await settingsAdvisor()), size: CGSize(width: 520, height: 720), to: output, as: "settings")
+        try renderPNG(settings(await settingsAdvisor()), size: CGSize(width: 540, height: 480), to: output, as: "settings")
     }
 
     @Test func settingsWithChosenAndTypedModels() async throws {
         let model = await settingsAdvisor()
         model.preferences.models = [.anthropic: "claude-fable-5-2", .openAI: "a-model-the-list-does-not-know"]
-        try renderPNG(AdvisorSettingsView(advisor: model), size: CGSize(width: 520, height: 760), to: output, as: "settings-models")
+        try renderPNG(settings(model), size: CGSize(width: 540, height: 480), to: output, as: "settings-models")
+    }
+
+    private func settings(_ advisor: AdvisorModel) -> some View {
+        let presenter = SettingsPresenter()
+        presenter.show(.advisor)
+        return SettingsView(model: ScanModel(advisor: advisor), alerts: nil, loginItem: nil, settings: presenter)
     }
 
     /// With the app's real default models, so the menus show their names and prices.

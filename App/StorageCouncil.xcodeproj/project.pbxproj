@@ -8,13 +8,15 @@
 
 /* Begin PBXBuildFile section */
 		AA9CDFCE2B32DAAC5F1BEDDE /* StorageCouncilUI in Frameworks */ = {isa = PBXBuildFile; productRef = 09FC3A5581AA6C012630635C /* StorageCouncilUI */; };
+		B27A098124F435AF99FD4F7D /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 218A1178EE14DE7390F4804B /* AppIcon.icon */; };
 		DB4ACEC851A6DE0007976AD1 /* StorageCouncilApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F033FBCC619E4E5207DB3C8 /* StorageCouncilApp.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		1F033FBCC619E4E5207DB3C8 /* StorageCouncilApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageCouncilApp.swift; sourceTree = "<group>"; };
-		364F273F9FC49257FDA06982 /* Storage Council-app */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "Storage Council-app"; path = ..; sourceTree = SOURCE_ROOT; };
+		218A1178EE14DE7390F4804B /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		BF8A838672C81BAE60DD0A1A /* Storage Council.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Storage Council.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		FE51199DB44167DFB190E6EF /* Storage Council */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "Storage Council"; path = ..; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -32,6 +34,7 @@
 		99961773B74835B32B663BB1 /* StorageCouncil */ = {
 			isa = PBXGroup;
 			children = (
+				218A1178EE14DE7390F4804B /* AppIcon.icon */,
 				1F033FBCC619E4E5207DB3C8 /* StorageCouncilApp.swift */,
 			);
 			path = StorageCouncil;
@@ -40,7 +43,7 @@
 		BA7D8E2D84E8317044B76EB7 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
-				364F273F9FC49257FDA06982 /* Storage Council-app */,
+				FE51199DB44167DFB190E6EF /* Storage Council */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -70,6 +73,7 @@
 			buildConfigurationList = 952564F055443BE1249DBE42 /* Build configuration list for PBXNativeTarget "StorageCouncil" */;
 			buildPhases = (
 				98A6E8C29416C49AAF22F869 /* Sources */,
+				53D55018D907CB2AFA4136B8 /* Resources */,
 				441EC77191359F1615C32E35 /* Frameworks */,
 			);
 			buildRules = (
@@ -120,6 +124,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		53D55018D907CB2AFA4136B8 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B27A098124F435AF99FD4F7D /* AppIcon.icon in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		98A6E8C29416C49AAF22F869 /* Sources */ = {

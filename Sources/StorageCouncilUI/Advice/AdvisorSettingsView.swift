@@ -1,32 +1,29 @@
 import SwiftUI
 
 /// Settings for the AI providers: which one to ask, its model, and its API key.
-public struct AdvisorSettingsView: View {
+struct AdvisorSettingsView: View {
     @Bindable var advisor: AdvisorModel
 
-    public init(advisor: AdvisorModel) {
-        self.advisor = advisor
-    }
-
-    public var body: some View {
+    var body: some View {
         Form {
             Section {
-                Picker("Ask", selection: $advisor.preferences.provider) {
+                Picker("Provider", selection: $advisor.preferences.provider) {
                     ForEach(advisor.providers) { provider in
                         Text(provider.name).tag(provider.id)
                     }
                 }
             } footer: {
-                Text("Built-in rules judge items on this Mac without a network. A provider is asked only when you press Ask, and only after you confirm exactly what will be sent.")
+                Text("Built-in rules work without a network. The provider is asked only when you press Ask, and only after you confirm exactly what is sent.")
                     .foregroundStyle(.secondary)
             }
-            ForEach(advisor.providers) { provider in
+            // Only the provider in use, to keep the pane to one key and one
+            // model. The identity gives each provider its own key field.
+            if let provider = advisor.selectedProvider {
                 ProviderSection(advisor: advisor, provider: provider)
+                    .id(provider.id)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520)
-        .fixedSize(horizontal: false, vertical: true)
         .task { await advisor.refreshKeyStatus() }
     }
 }
@@ -38,6 +35,7 @@ private struct ProviderSection: View {
     @State private var keyText = ""
     @State private var saveFailure: String?
     @State private var confirmsRemoval = false
+    @State private var isReplacing = false
 
     private var status: AdvisorModel.KeyStatus { advisor.keyStatus[provider.id] ?? .unknown }
 
@@ -58,30 +56,43 @@ private struct ProviderSection: View {
     var body: some View {
         Section {
             LabeledContent("API key") {
-                StatusLabel(status: status)
+                HStack(spacing: 10) {
+                    StatusLabel(status: status)
+                    if status == .saved, !isReplacing {
+                        Button("Replace…") { isReplacing = true }
+                            .disabled(isChanging)
+                        Button("Remove…") { confirmsRemoval = true }
+                            .disabled(isChanging)
+                            .accessibilityLabel("Remove the \(provider.name) API key")
+                            .confirmationDialog("Remove the \(provider.name) API key from this Mac?", isPresented: $confirmsRemoval) {
+                                Button("Remove Key", role: .destructive) { Task { await advisor.deleteKey(for: provider.id) } }
+                            } message: {
+                                Text("Storage Council can no longer ask \(provider.name) until you add a key again. The key itself stays valid with \(provider.name).")
+                            }
+                    }
+                }
             }
-            SecureField(status == .saved ? "Replace key" : "New key", text: $keyText, prompt: Text("Paste the key here"))
-                .textContentType(.password)
-                .accessibilityLabel("\(provider.name) API key")
-                .onSubmit(save)
+            // The field appears only when there is a key to enter.
+            if status != .saved || isReplacing {
+                HStack {
+                    SecureField("New key", text: $keyText, prompt: Text("Paste the key here"))
+                        .textContentType(.password)
+                        .accessibilityLabel("\(provider.name) API key")
+                        .onSubmit(save)
+                    if isReplacing {
+                        Button("Cancel") {
+                            keyText = ""
+                            isReplacing = false
+                        }
+                    }
+                    Button("Save Key", action: save)
+                        .disabled(keyText.isEmpty || isChanging)
+                }
+            }
             if let saveFailure {
                 Label(saveFailure, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
                     .font(.callout)
-            }
-            HStack {
-                if status == .saved {
-                    Button("Remove Key…", role: .destructive) { confirmsRemoval = true }
-                        .disabled(isChanging)
-                        .confirmationDialog("Remove the \(provider.name) API key from this Mac?", isPresented: $confirmsRemoval) {
-                            Button("Remove Key", role: .destructive) { Task { await advisor.deleteKey(for: provider.id) } }
-                        } message: {
-                            Text("Storage Council can no longer ask \(provider.name) until you add a key again. The key itself stays valid with \(provider.name).")
-                        }
-                }
-                Spacer()
-                Button("Save Key", action: save)
-                    .disabled(keyText.isEmpty || isChanging)
             }
             Picker("Model", selection: choiceBinding) {
                 let models = AdviceModelList.models(for: provider)
@@ -99,7 +110,7 @@ private struct ProviderSection: View {
         } header: {
             Text(provider.name)
         } footer: {
-            Text("The key is stored in your Mac's Keychain and is sent only to \(provider.name), with requests you confirm. It is never shown again.\n\nModel prices are for input and output, in US dollars per million tokens. They were checked on \(AdviceModelList.checked) and may have changed since.")
+            Text("The key stays in your Mac's Keychain, is never shown again, and is sent only to \(provider.name) with requests you confirm.\n\nPrices are in US dollars per million tokens, for input and output. Checked on \(AdviceModelList.checked); they may have changed.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -109,7 +120,11 @@ private struct ProviderSection: View {
         let text = keyText
         keyText = ""
         saveFailure = nil
-        Task { saveFailure = await advisor.saveKey(text, for: provider.id) }
+        Task {
+            saveFailure = await advisor.saveKey(text, for: provider.id)
+            // After a failure the field stays, ready for another try.
+            if saveFailure == nil { isReplacing = false }
+        }
     }
 }
 
@@ -131,7 +146,7 @@ private struct StatusLabel: View {
         case .unknown:
             ProgressView().controlSize(.small).accessibilityLabel("Checking for a saved key")
         case .saved:
-            Label("Saved in the Keychain", systemImage: "key.fill").foregroundStyle(.green)
+            Label("Saved", systemImage: "checkmark").foregroundStyle(.secondary)
         case .missing:
             Label("Not added", systemImage: "key").foregroundStyle(.secondary)
         case .failed(let message):

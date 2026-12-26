@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import StorageCouncilCore
+import SwiftUI
 
 /// The window's state: the volume's capacity and the latest scan.
 @MainActor
@@ -35,6 +36,17 @@ public final class ScanModel {
     /// reorders the listed items only, which are always the largest ones.
     var itemSortOrder = [KeyPathComparator(\ItemRow.size, order: .reverse)] {
         didSet { if itemSortOrder != oldValue { itemRows = ItemRow.sorted(listedRows, by: itemSortOrder) } }
+    }
+    /// Which of the detail table's columns show, kept like the sort order.
+    /// Hiding the sorted column sorts by size again: rows in the order of a
+    /// column that is not there look unsorted.
+    var itemColumns = TableColumnCustomization<ItemRow>() {
+        didSet {
+            guard let key = itemSortOrder.first?.keyPath else { return }
+            let isHidden = key == \ItemRow.location && itemColumns[visibility: "folder"] != .visible
+                || key == \ItemRow.riskRank && itemColumns[visibility: "risk"] == .hidden
+            if isHidden { itemSortOrder = [KeyPathComparator(\ItemRow.size, order: .reverse)] }
+        }
     }
     /// The selected category's listed items in table order. Sorted when the
     /// category, the order or the result changes, not each time the table
@@ -277,9 +289,8 @@ public struct UnmeasuredCounts: Equatable, Sendable {
         }
     }
 
-    public var isEmpty: Bool {
-        protectedByMacOS == 0 && unreadable == 0 && cloudOnly == 0
-    }
+    public var total: Int { protectedByMacOS + unreadable + cloudOnly }
+    public var isEmpty: Bool { total == 0 }
 }
 
 public enum FullDiskAccess {

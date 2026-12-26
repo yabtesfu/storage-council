@@ -27,11 +27,16 @@ extension AdviceRisk {
         }
     }
 
-    var color: Color {
+    /// Red only for high, so that it always means stop and look. There is no
+    /// green, which could be taken for "safe to delete".
+    var color: Color { self == .high ? .red : .secondary }
+
+    /// The level's part of the summary bar, from strong to faint.
+    var barStyle: AnyShapeStyle {
         switch self {
-        case .high: .red
-        case .medium: .orange
-        case .low: .green
+        case .high: AnyShapeStyle(.red)
+        case .medium: AnyShapeStyle(Color.primary.opacity(0.55))
+        case .low: AnyShapeStyle(Color.primary.opacity(0.32))
         }
     }
 
@@ -73,24 +78,28 @@ struct RiskBadge: View {
                         .foregroundStyle(risk.color)
                 }
                 // Only the prominent badge sets a font; others inherit the caller's.
-                .transformEnvironment(\.font) { if prominent { $0 = .title3.weight(.semibold) } }
-                .padding(.horizontal, prominent ? 10 : 4)
-                .padding(.vertical, prominent ? 5 : 1)
-                .background(Capsule().fill(risk.color.opacity(highlighted ? 0.3 : prominent ? 0.14 : 0)))
-                .scaleEffect(highlighted && !reduceMotion ? 1.06 : 1)
+                .transformEnvironment(\.font) { if prominent { $0 = .headline } }
+                .background {
+                    Capsule()
+                        .fill(risk.color.opacity(highlighted ? 0.25 : 0))
+                        .padding(.horizontal, -6)
+                        .padding(.vertical, -2)
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(risk.accessibilityName)
                 .transition(.opacity)
             } else {
-                Text("Not judged")
+                // Most rows have no verdict; a dash keeps the ones that do easy to find.
+                Text(verbatim: "–")
                     .foregroundStyle(.tertiary)
+                    .help("Not judged: no built-in rule covers this item.")
                     .accessibilityLabel("Not judged")
             }
         }
         // Under Reduce Motion nothing animates: a changed label also changes
         // the badge's width, which would move it.
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: risk)
-        .animation(reduceMotion ? nil : .spring(duration: 0.45, bounce: 0.3), value: highlighted)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: highlighted)
     }
 }
 
@@ -106,11 +115,10 @@ public struct RiskSummary: Equatable, Sendable {
     public var hasJudgedItems: Bool { bytes.values.contains { $0 > 0 } }
 }
 
-/// A stacked bar of high, medium and low impact sizes. It grows into place
-/// when it first appears, unless Reduce Motion is on.
+/// A stacked bar of high, medium and low impact sizes. It covers the listed
+/// items only, which are the category's largest; the table's header says so.
 struct RiskSummaryBar: View {
     let summary: RiskSummary
-    @State private var grown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var segments: [(risk: AdviceRisk?, bytes: Int64)] {
@@ -123,44 +131,45 @@ struct RiskSummaryBar: View {
                 HStack(spacing: 2) {
                     ForEach(segments.filter { $0.bytes > 0 }, id: \.risk) { segment in
                         RoundedRectangle(cornerRadius: 3)
-                            .fill(segment.risk?.color ?? Color.secondary.opacity(0.35))
+                            .fill(style(of: segment.risk))
                             .frame(width: max(width(of: segment.bytes, in: proxy.size.width), 3))
                     }
                 }
                 .frame(width: proxy.size.width, alignment: .leading)
-                .scaleEffect(x: grown ? 1 : 0.02, anchor: .leading)
             }
-            .frame(height: 8)
-            HStack(spacing: 14) {
-                ForEach(segments.filter { $0.bytes > 0 }, id: \.risk) { segment in
-                    HStack(spacing: 4) {
-                        if let risk = segment.risk {
-                            Image(systemName: risk.symbolName).foregroundStyle(risk.color)
-                            Text("\(risk.title) \(formatted(segment.bytes))")
-                        } else {
-                            Image(systemName: "circle.dashed").foregroundStyle(.secondary)
-                            Text("Not judged \(formatted(segment.bytes))")
-                        }
-                    }
-                    .accessibilityHidden(true)
-                }
+            .frame(height: 6)
+            // One line at any width, so the rows below never move. Without
+            // room for the sizes it shows the names only, never a cut size.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) { legend(sizes: true) }
+                HStack(spacing: 8) { legend(sizes: true) }
+                HStack(spacing: 14) { legend(sizes: false) }
             }
+            .lineLimit(1)
+            .help(description)
             .font(.caption)
             .foregroundStyle(.secondary)
             .monospacedDigit()
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Removal risk of the listed items")
-        .accessibilityValue(accessibilityValue)
-        .onAppear {
-            guard !grown else { return }
-            if reduceMotion {
-                grown = true
-            } else {
-                withAnimation(.spring(duration: 0.7, bounce: 0.15).delay(0.1)) { grown = true }
+        .accessibilityValue(description)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: summary)
+    }
+
+    private func legend(sizes: Bool) -> some View {
+        ForEach(segments.filter { $0.bytes > 0 }, id: \.risk) { segment in
+            HStack(spacing: 5) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(style(of: segment.risk))
+                    .frame(width: 8, height: 8)
+                Text(sizes ? "\(title(of: segment.risk)) \(formatted(segment.bytes))" : title(of: segment.risk))
             }
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: summary)
+    }
+
+    private func style(of risk: AdviceRisk?) -> AnyShapeStyle {
+        risk?.barStyle ?? AnyShapeStyle(Color.primary.opacity(0.12))
     }
 
     private func width(of bytes: Int64, in total: CGFloat) -> CGFloat {
@@ -168,9 +177,11 @@ struct RiskSummaryBar: View {
         return (total - gaps) * CGFloat(bytes) / CGFloat(max(summary.total, 1))
     }
 
-    private var accessibilityValue: String {
+    private func title(of risk: AdviceRisk?) -> String { risk?.title ?? "Not judged" }
+
+    private var description: String {
         segments.filter { $0.bytes > 0 }.map { segment in
-            "\(segment.risk?.title ?? "Not judged") \(formatted(segment.bytes))"
+            "\(title(of: segment.risk)) \(formatted(segment.bytes))"
         }.joined(separator: ", ")
     }
 }

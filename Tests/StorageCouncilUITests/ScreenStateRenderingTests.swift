@@ -40,6 +40,13 @@ struct ScreenStateRenderingTests {
         try render(ScanningView(progress: progress), as: "scanning-progress")
     }
 
+    @Test func sidebarParts() throws {
+        let unmeasured = UnmeasuredCounts(protectedByMacOS: 65, unreadable: 173, cloudOnly: 2)
+        try renderPNG(UnmeasuredDetails(unmeasured: unmeasured) {}, size: CGSize(width: 360, height: 520), to: output, as: "not-measured")
+        try renderPNG(SidebarFooter(unmeasured: unmeasured, settings: SettingsPresenter()), size: CGSize(width: 220, height: 60), to: output, as: "sidebar-footer")
+        try renderPNG(Image(nsImage: MenuBarGlyph.image).scaleEffect(4), size: CGSize(width: 120, height: 100), to: output, as: "menu-bar-glyph")
+    }
+
     private func render(_ model: ScanModel, as name: String) throws {
         try render(ContentView(model: model), as: name)
     }

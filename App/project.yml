@@ -52,6 +52,9 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        # App/StorageCouncil/AppIcon.icon, an Icon Composer file. Xcode makes
+        # every size and the dark, tinted and clear versions from it.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # Direct distribution: the scanner needs to read the whole Data
         # volume, which the App Sandbox does not allow.
         ENABLE_APP_SANDBOX: NO

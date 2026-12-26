@@ -23,9 +23,9 @@ struct CleanupSettingsView: View {
                     Button("Add Folder…", action: chooseFolders)
                 }
             } header: {
-                Text("Folders for cleanup")
+                Text("Folders you allow")
             } footer: {
-                Text("Items inside these folders can be moved to the Trash, each time only after you confirm. A folder listed here is not moved itself, unless it is inside another listed folder. System folders, the Applications folder, iCloud Drive, other cloud storage folders, your home folder itself and your Trash stay protected, even inside a folder listed here.")
+                Text("Only items inside these folders can be moved to the Trash, and only after you confirm each time. The folder itself stays, unless it is inside another listed folder.\n\nAlways protected: system folders, the Applications folder, iCloud Drive, cloud storage in Library/CloudStorage, your home folder itself and the Trash.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
