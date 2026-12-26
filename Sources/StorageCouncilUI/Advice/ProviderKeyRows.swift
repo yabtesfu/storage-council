@@ -136,7 +136,6 @@ struct ProviderKeyRows: View {
     }
 }
 
-/// The one line that says how the key is doing.
 struct KeyStatusMessage: Equatable {
     enum Tone: Equatable {
         case busy, neutral, good, warning, problem
@@ -207,7 +206,6 @@ extension AdviceProviderID {
         }
     }
 
-    /// Where a signed-in user creates a key.
     var keysPage: URL {
         switch self {
         case .anthropic: URL(string: "https://platform.claude.com/settings/keys")!

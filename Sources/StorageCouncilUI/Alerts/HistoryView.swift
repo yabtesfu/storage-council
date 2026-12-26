@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Past scans, newest first, with the change since the scan before each one.
 public struct HistoryView: View {
     let history: HistoryModel
     @State private var selection: Date?

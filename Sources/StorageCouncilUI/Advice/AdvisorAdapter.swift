@@ -5,7 +5,6 @@ import StorageCouncilAdvisor
 // Connects the advisor screens to the advisor module. This is the only file
 // in the UI that knows both sets of types.
 
-/// The advisor module behind the interface the screens use.
 struct AdvisorAdapter: AdviceEngine {
     private let rules: RuleEngine
     private let preparer: RequestPreparer
@@ -134,7 +133,6 @@ private struct StoppableTransport: HTTPTransport {
     }
 }
 
-/// The advisor module's key store behind the interface the settings use.
 struct AdvisorKeyStoreAdapter: AdviceKeyStore {
     let store: any APIKeyStore
 
@@ -174,7 +172,6 @@ struct WorkspaceRunningApps: RunningAppChecker {
 public struct SystemItemCheck: Sendable {
     let isSystemItem: @Sendable (URL) -> Bool
 
-    /// Treats no item as a system file.
     public static let none = SystemItemCheck { _ in false }
 
     public static func production() -> SystemItemCheck {

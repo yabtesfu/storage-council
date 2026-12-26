@@ -30,9 +30,7 @@ public enum Confidence: String, Codable, Sendable, CaseIterable {
 }
 
 public enum VerdictSource: Equatable, Sendable {
-    /// A named built in rule.
     case builtInRule(id: String)
-    /// A provider's answer, with the model and the day it was given.
     case aiProvider(ProviderID, model: String, date: Date)
 }
 

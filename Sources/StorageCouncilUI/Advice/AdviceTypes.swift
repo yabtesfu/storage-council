@@ -94,7 +94,6 @@ public struct AdviceProject: Equatable, Sendable {
     }
 }
 
-/// What the built-in rules say about one item.
 public struct BuiltInAdvice: Equatable, Sendable {
     public var verdict: AdviceVerdict
     public var recovery: AdviceRecovery
@@ -113,8 +112,6 @@ public struct BuiltInAdvice: Equatable, Sendable {
     }
 }
 
-/// Everything known about one item: a built-in rule's verdict, a provider's
-/// answer, or both.
 public struct ItemAdvice: Equatable, Sendable {
     public var builtIn: BuiltInAdvice?
     public var answer: AdviceVerdict?
@@ -257,7 +254,8 @@ public struct AdviceRequestPreview: Identifiable, Sendable {
     public let rows: [Row]
     public let parts: [Part]
     public let excluded: [Excluded]
-    /// Whether this covers the whole scan and runs without the sheet.
+    /// Whether Analyze made this, for items of every type. Once confirmed, it
+    /// runs with the sheet closed.
     public let isAnalysis: Bool
     /// The engine's own request, which `AdviceEngine.send` transmits
     /// unchanged. The screens never read it.
@@ -295,7 +293,6 @@ public struct AdviceRequestPreview: Identifiable, Sendable {
     public var isEmpty: Bool { rows.isEmpty }
     /// The items behind `rows`, in the same order.
     public var sentItems: [URL] { parts.flatMap(\.items) }
-    /// The rows of every part, one part per paragraph.
     public var serializedRows: String { parts.map(\.serializedRows).joined(separator: "\n\n") }
 }
 
@@ -361,7 +358,6 @@ public protocol AdviceKeyStore: Sendable {
     func deleteKey(for provider: AdviceProviderID) throws(AdviceFailure)
 }
 
-/// The provider and model choices, kept between launches.
 public struct AdvicePreferences: Equatable, Sendable {
     public var provider: AdviceProviderID = .anthropic
     /// Models the user chose or typed, by provider. A missing entry means the default.
@@ -377,7 +373,6 @@ public protocol AdvicePreferencesStore: Sendable {
     func save(_ preferences: AdvicePreferences)
 }
 
-/// Keeps preferences in the app's user defaults.
 public struct UserDefaultsAdvicePreferences: AdvicePreferencesStore {
     private static let providerKey = "advisor.provider"
     private static let promptKey = "advisor.prompt"

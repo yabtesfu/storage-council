@@ -28,8 +28,6 @@ struct Sidebar: View {
     }
 }
 
-/// One line pinned to the bottom of the sidebar: what the scan could not
-/// measure, and Settings.
 struct SidebarFooter: View {
     let unmeasured: UnmeasuredCounts
     let settings: SettingsPresenter?
@@ -151,7 +149,6 @@ struct CapacitySummary: View {
                     .overlay(alignment: .leading) {
                         GeometryReader { proxy in
                             Capsule()
-                                // Red only when less than a tenth is left.
                                 .fill(fraction > 0.9 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                                 .frame(width: max(proxy.size.width * fraction, 6))
                         }
@@ -204,7 +201,6 @@ extension FileCategory {
         self == .caches ? "Caches" : title
     }
 
-    /// An SF Symbol for the sidebar.
     var symbolName: String {
         switch self {
         case .apps: "square.grid.2x2"

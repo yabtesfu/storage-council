@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The app's Settings, shown as a sheet over the main window. A pane appears
-/// for each part the app offers.
 struct SettingsView: View {
     let model: ScanModel
     let alerts: AlertsModel?

@@ -42,9 +42,7 @@ public struct PathPattern: Sendable, Equatable {
     }
 
     public enum Scope: Sendable, Equatable {
-        /// The location itself.
         case itself
-        /// The location and everything inside it.
         case itselfAndInside
     }
 
@@ -59,7 +57,6 @@ public struct PathPattern: Sendable, Equatable {
         self.scope = scope
     }
 
-    /// Home relative, matching the location and everything inside it.
     public static func home(_ names: String..., scope: Scope = .itselfAndInside) -> PathPattern {
         PathPattern(root: .home, parts: names.map(Self.part), scope: scope)
     }
@@ -68,7 +65,6 @@ public struct PathPattern: Sendable, Equatable {
         PathPattern(root: .absolute, parts: names.map(Self.part), scope: scope)
     }
 
-    /// Anywhere on the disk: the names, at any depth.
     public static func anywhere(_ names: String..., scope: Scope = .itselfAndInside) -> PathPattern {
         PathPattern(root: .absolute, parts: [.anyDepth] + names.map(Self.part), scope: scope)
     }
@@ -105,7 +101,6 @@ public struct PathPattern: Sendable, Equatable {
     }
 }
 
-/// One thing the advisor knows about, by location.
 public struct AdvisorRule: Sendable, Equatable {
     public let id: String
     public let title: String

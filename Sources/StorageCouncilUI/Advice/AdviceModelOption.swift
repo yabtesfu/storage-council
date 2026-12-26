@@ -18,21 +18,18 @@ struct AdviceModelOption: Identifiable, Equatable, Sendable {
         self.price = Price(input: input, output: output)
     }
 
-    /// A model known only by its ID.
     init(id: String) {
         self.id = id
         self.name = id
         self.price = nil
     }
 
-    /// The name with its price, as one menu row shows it.
     var title: String {
         guard let price else { return name }
         return "\(name) (\(price.input) in, \(price.output) out)"
     }
 }
 
-/// The models the menu offers for one provider.
 struct AdviceModelList: Equatable, Sendable {
     /// The models the provider's overview page features, cheapest first.
     var current: [AdviceModelOption]
@@ -113,7 +110,6 @@ struct AdviceModelList: Equatable, Sendable {
     }
 }
 
-/// What the model menu has selected.
 enum AdviceModelChoice: Hashable {
     case listed(String)
     /// Any model ID, typed by the user.

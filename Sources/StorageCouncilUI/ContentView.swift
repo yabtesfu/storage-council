@@ -58,7 +58,6 @@ public struct ContentView: View {
 /// not redraw the whole window.
 private struct AdvicePanel: ViewModifier {
     let model: ScanModel
-    /// Whether the user wants the panel at all.
     @Binding var isWanted: Bool
 
     private var hasSelection: Bool { !model.selectedItems.isEmpty && !model.isScanning }
@@ -279,7 +278,6 @@ struct CategoryDetail: View {
                             .accessibilityAddTraits(.isHeader)
                     }
                     Spacer()
-                    // The list and the bar cover the largest items only.
                     if riskSummary.total > 0 {
                         Text("\(formatted(riskSummary.total)) listed below")
                             .foregroundStyle(.secondary)
@@ -403,7 +401,6 @@ private struct NameCell: View {
     }
 }
 
-/// The icon Finder shows for a file or folder.
 struct FileIcon: View {
     let url: URL
     let size: CGFloat

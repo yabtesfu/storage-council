@@ -11,7 +11,7 @@ public struct AnthropicClient: ProviderClient {
 
     static let endpoint = URL(string: "https://api.anthropic.com/v1/messages")!
     static let models = URL(string: "https://api.anthropic.com/v1/models")!
-    /// The API version header. It selects the request and reply format.
+    /// Selects the request and reply format.
     static let apiVersion = "2026-10-21"
     static let timeout = ReplyBudget.timeout
 

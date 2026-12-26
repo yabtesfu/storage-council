@@ -127,7 +127,6 @@ public struct CleanupProposal: Identifiable {
     }
 }
 
-/// What a confirmed cleanup did.
 public struct CleanupSummary {
     struct Failure: Identifiable {
         let candidate: CleanupCandidate
@@ -176,7 +175,6 @@ public protocol CleanupFolderStore: Sendable {
     func save(_ folders: [URL])
 }
 
-/// Keeps the folders in the app's user defaults, by path.
 public struct UserDefaultsCleanupFolders: CleanupFolderStore {
     private static let key = "cleanup.allowedFolders"
 

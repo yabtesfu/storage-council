@@ -1,6 +1,5 @@
 import Foundation
 
-/// What the built in rules say about one item.
 public struct RuleAdvice: Equatable, Sendable {
     /// The rule that decided: the highest risk of those that matched.
     public let rule: AdvisorRule
@@ -10,7 +9,6 @@ public struct RuleAdvice: Equatable, Sendable {
     /// The owner of a matching rule that is running now, so that it may be using
     /// the item. The decisive rule's owner is preferred.
     public let runningOwner: OwningApp?
-    /// The Git project the item belongs to, if any.
     public let project: GitProject?
 
     public var owningAppRunning: Bool { runningOwner != nil }

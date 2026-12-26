@@ -115,7 +115,6 @@ public struct PreparedAnalysis: Equatable, Sendable {
 /// The instruction sent with every request: a prompt the user can change,
 /// then a fixed part the app needs to read the answer.
 public enum AdvisorInstruction {
-    /// The prompt offered until the user writes another.
     public static let suggestedPrompt = """
         You help a person understand what is on their Mac's disk and what removing it would cost.
 
@@ -128,7 +127,6 @@ public enum AdvisorInstruction {
     /// The longest prompt accepted, in characters.
     public static let maximumPromptLength = 4_000
 
-    /// The part the user cannot change.
     static func fixedPart(today: Date) -> String {
         """
         You receive a JSON array of items. Each has id, name, path, kind, sizeBytes and \
@@ -167,7 +165,7 @@ public enum AdvisorInstruction {
     }
 }
 
-/// Turns scan items into the one request the user is asked to confirm.
+/// Turns scan items into the requests the user is asked to confirm.
 public struct RequestPreparer: Sendable {
     /// The most rows in one request, so that the answer fits in the reply limit.
     public static let maximumRows = 50
@@ -238,7 +236,6 @@ public struct RequestPreparer: Sendable {
         return PreparedAnalysis(requests: requests, excluded: excluded)
     }
 
-    /// The same requests with another prompt.
     public func replacingPrompt(of requests: [PreparedRequest], with prompt: String?) throws(PrepareError) -> [PreparedRequest] {
         let instruction = try AdvisorInstruction.text(prompt: prompt, today: now())
         return requests.map { PreparedRequest($0, instruction: instruction) }

@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Low space notifications and opening at login.
 struct GeneralSettingsView: View {
     let alerts: AlertsModel?
     let loginItem: LoginItemModel?

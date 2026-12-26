@@ -36,9 +36,7 @@ public enum AdvisorError: Error, Equatable, Sendable, CustomStringConvertible {
     case timedOut
     case cancelled
     case transportFailed
-    /// The provider declined to answer.
     case refused(ProviderID)
-    /// The answer was cut off before it was complete.
     case truncated(ProviderID)
     case malformedAnswer(MalformedAnswer)
 

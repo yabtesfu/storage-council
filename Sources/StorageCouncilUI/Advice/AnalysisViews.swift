@@ -26,7 +26,6 @@ struct AnalyzeButton: View {
     }
 }
 
-/// One line above the list about an analysis: its progress, then its outcome.
 struct AnalysisStatus: View {
     let advisor: AdvisorModel
     /// The items listed now, read when the user asks about the rest.
@@ -102,7 +101,6 @@ private extension View {
     }
 }
 
-/// Says how many system files are left out of the list, and shows them on request.
 struct SystemItemsLine: View {
     let count: Int
     @Binding var isShown: Bool
@@ -134,7 +132,6 @@ extension AdviceProject {
         return facts.joined(separator: ", ")
     }
 
-    /// Whether the last Git activity is recent enough to call it current work.
     func isActive(at now: Date = Date()) -> Bool {
         lastActivity.map { now.timeIntervalSince($0) < 30 * 24 * 60 * 60 } ?? false
     }

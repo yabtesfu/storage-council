@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The folders whose contents the user allows to be moved to the Trash.
 struct CleanupSettingsView: View {
     let cleanup: CleanupModel
     /// Broad folders the user chose, waiting for the warning to be answered.

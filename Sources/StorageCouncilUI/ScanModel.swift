@@ -55,7 +55,6 @@ public final class ScanModel {
     /// The same rows in the scanner's order, built once per category and
     /// result so that a new sort order only sorts.
     private var listedRows: [ItemRow] = []
-    /// Whether the lists include macOS's own files.
     public var showsSystemItems = false {
         didSet {
             guard showsSystemItems != oldValue else { return }
@@ -66,7 +65,6 @@ public final class ScanModel {
     /// macOS's own files among the selected category's largest items,
     /// counted whether they are shown or not.
     private(set) var systemItemCount = 0
-    /// Sizes of the listed rows by the risk the advisor shows.
     private(set) var riskSummary = RiskSummary()
     /// `nil` when the app offers no advice; the table then has no risk column.
     public let advisor: AdvisorModel?
@@ -122,8 +120,6 @@ public final class ScanModel {
         result.map(CategoryRow.rows(for:)) ?? []
     }
 
-    /// Unmeasured items of the last result, grouped by what the user can do
-    /// about them.
     public var unmeasured: UnmeasuredCounts {
         UnmeasuredCounts(result?.issues ?? [])
     }
@@ -154,7 +150,6 @@ public final class ScanModel {
         try VolumeCapacity.read(containing: url)
     }
 
-    /// Starts a scan unless one is running.
     public func startScan() {
         guard !isScanning else { return }
         // Set before the task runs, so a second call in the same main actor
@@ -347,7 +342,6 @@ struct ItemRow: Identifiable {
     /// The parent folder, with the home folder written as `~`.
     let location: String
     let size: Int64
-    /// The risk the advisor shows, if any.
     let risk: AdviceRisk?
     /// 0 for high, then medium, low impact, and rows without a verdict last,
     /// so the column's first click, which sorts ascending, puts high first.
@@ -440,7 +434,6 @@ struct ItemRow: Identifiable {
     }
 }
 
-/// One category's line in the sidebar.
 public struct CategoryRow: Identifiable, Equatable, Sendable {
     public let category: FileCategory
     public let size: SizeTotal

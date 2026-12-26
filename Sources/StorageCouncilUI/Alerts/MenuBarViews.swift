@@ -23,7 +23,6 @@ public struct MenuBarLabel: View {
     }
 }
 
-/// The menu bar menu: free space, the last scan and ways into the app.
 public struct MenuBarMenu: View {
     let alerts: AlertsModel
     let history: HistoryModel

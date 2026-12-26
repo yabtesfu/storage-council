@@ -9,7 +9,6 @@ public enum KeyCheck: Equatable, Sendable, CaseIterable {
     case works
     /// The key is valid, but the model does not exist or is not open to it.
     case modelUnavailable
-    /// The provider did not accept the key.
     case notAccepted
     /// The provider refuses without calling the key wrong: the key may be
     /// limited, or not allowed from this network or region.

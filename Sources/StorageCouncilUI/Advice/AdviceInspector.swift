@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The full advice for the selected rows, shown beside the table.
 struct AdviceInspector: View {
     let advisor: AdvisorModel
     let rows: [ItemRow]
@@ -103,7 +102,6 @@ private struct SingleItemAdvice: View {
     }
 }
 
-/// What the Mac's own files say about the project the item belongs to.
 private struct ProjectSection: View {
     let project: AdviceProject
 
@@ -282,7 +280,6 @@ private struct SelectionAdvice: View {
     }
 }
 
-/// The Ask AI button with its waiting, error and missing key states.
 private struct AskSection: View {
     let advisor: AdvisorModel
     let rows: [ItemRow]

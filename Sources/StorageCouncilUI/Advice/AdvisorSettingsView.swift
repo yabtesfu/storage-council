@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Settings for the AI providers: which one to ask, its model, and its API key.
 struct AdvisorSettingsView: View {
     @Bindable var advisor: AdvisorModel
 

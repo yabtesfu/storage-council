@@ -123,7 +123,7 @@ public final class AlertsModel {
     private var monitor: Task<Void, Never>?
     /// Counts reads, so a slower, older read cannot replace a newer one.
     private var reads = 0
-    /// Set while macOS is asked for permission, so a second tap waits.
+    /// Set while macOS is asked for permission, so a second tap is ignored.
     private(set) var isRequesting = false
     private var wakeObserver: (any NSObjectProtocol)?
 
@@ -186,7 +186,6 @@ public final class AlertsModel {
 
     var isRunning: Bool { monitor != nil }
 
-    /// Reads free space and notifies if a limit was crossed.
     func check() async {
         reads += 1
         let read = reads

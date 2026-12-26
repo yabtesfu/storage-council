@@ -273,7 +273,6 @@ struct SendConfirmationSheet: View {
     }
 }
 
-/// One part of the request, verbatim and selectable.
 private struct SentText: View {
     let title: String
     let text: String

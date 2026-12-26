@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The cleanup sheet: checking, confirmation, moving and the result.
 struct CleanupSheet: View {
     @Bindable var cleanup: CleanupModel
     /// The risk the advisor shows for a scan URL, if any.

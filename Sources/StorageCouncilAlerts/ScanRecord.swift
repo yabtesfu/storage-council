@@ -1,6 +1,5 @@
 import Foundation
 
-/// The totals of one finished scan.
 public struct ScanRecord: Sendable, Equatable, Codable {
     public struct Totals: Sendable, Equatable, Codable {
         public let fileCount: Int

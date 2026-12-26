@@ -31,7 +31,6 @@ extension AdviceRisk {
     /// green, which could be taken for "safe to delete".
     var color: Color { self == .high ? .red : .secondary }
 
-    /// The level's part of the summary bar, from strong to faint.
     var barStyle: AnyShapeStyle {
         switch self {
         case .high: AnyShapeStyle(.red)
@@ -89,11 +88,9 @@ struct RiskBadge: View {
                 .accessibilityLabel(risk.accessibilityName)
                 .transition(.opacity)
             } else {
-                // Most rows have no verdict; a dash keeps the ones that do easy to find.
-                Text(verbatim: "–")
-                    .foregroundStyle(.tertiary)
-                    .help("Not judged: no built-in rule covers this item.")
-                    .accessibilityLabel("Not judged")
+                Text("Not judged")
+                    .foregroundStyle(.secondary)
+                    .help("No built-in rule covers this item.")
             }
         }
         // Under Reduce Motion nothing animates: a changed label also changes

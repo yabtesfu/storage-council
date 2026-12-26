@@ -69,7 +69,6 @@ enum AnswerParser {
     private static func cleaned(_ field: String?, limit: Int) -> String? {
         guard let field else { return nil }
         var scalars = String.UnicodeScalarView()
-        // Format characters (direction overrides, zero width spaces) can reorder or hide text as displayed.
         for scalar in field.unicodeScalars where scalar == "\n" || ![.control, .format].contains(scalar.properties.generalCategory) {
             scalars.append(scalar)
         }

@@ -25,7 +25,6 @@ public final class AdvisorModel {
         case failed(String)
     }
 
-    /// The outcome of the last check of a saved key.
     public enum KeyCheckResult: Equatable {
         case checked(AdviceKeyCheck)
         /// The check did not finish, so it says nothing about the key.
@@ -80,7 +79,6 @@ public final class AdvisorModel {
     /// Why the text in the prompt field cannot be used. Send is off until it can.
     public private(set) var promptProblem: String?
     public private(set) var analysis: Analysis?
-    /// Whether the request for an analysis is being put together.
     public private(set) var isPreparingAnalysis = false
     /// Why a request could not be prepared, shown as an alert.
     public var prepareFailure: String?
@@ -504,7 +502,6 @@ public final class AdvisorModel {
         analysis?.phase = .stopped
     }
 
-    /// Hides the line about an analysis that is no longer running.
     public func dismissAnalysis() {
         guard analysis?.isRunning != true else { return }
         analysis = nil
@@ -610,7 +607,6 @@ public final class AdvisorModel {
         return last.result
     }
 
-    /// Whether a check about the model chosen now is running.
     func isCheckingKey(for provider: AdviceProvider) -> Bool { checking[provider.id]?.model == model(for: provider) }
 
     /// Stores a pasted key and checks it at once. `saved` runs between the
