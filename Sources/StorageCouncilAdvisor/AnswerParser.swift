@@ -5,11 +5,13 @@ import Foundation
 /// The answer is untrusted text. Nothing is guessed: a risk that is not exactly
 /// `high`, `medium` or `low`, a missing field, a row that does not exist, a row
 /// answered twice and a row left unanswered are all errors, so a half read
-/// answer never reaches the user as advice.
+/// answer never reaches the user as advice. Only `what`, which carries no
+/// judgement, may be missing; it is then not shown.
 enum AnswerParser {
     /// Longest reason accepted, in characters. A longer one is an error rather
     /// than cut off, because a cut sentence changes what was said.
     static let maximumReasonLength = 2_000
+    static let maximumWhatLength = 400
 
     static func parse(_ text: String, for request: PreparedRequest, date: Date) throws(AdvisorError) -> [Verdict] {
         let json = unfenced(text.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -30,13 +32,14 @@ enum AnswerParser {
             guard let confidenceText = fields["confidence"] as? String, let confidence = Confidence(rawValue: confidenceText) else {
                 throw .malformedAnswer(.invalidField(id: id, field: "confidence"))
             }
-            guard let reason = cleaned(fields["reason"] as? String) else {
+            guard let reason = cleaned(fields["reason"] as? String, limit: maximumReasonLength) else {
                 throw .malformedAnswer(.invalidField(id: id, field: "reason"))
             }
             verdicts[id] = Verdict(
                 risk: risk, reason: reason,
                 source: .aiProvider(request.provider, model: request.model, date: date),
-                confidence: confidence)
+                confidence: confidence,
+                what: cleaned(fields["what"] as? String, limit: maximumWhatLength))
         }
         let missing = request.rows.indices.filter { verdicts[$0] == nil }
         guard missing.isEmpty else { throw .malformedAnswer(.missingRows(Array(missing))) }
@@ -61,17 +64,17 @@ enum AnswerParser {
         return number.intValue
     }
 
-    /// The reason without control or format characters, which could hide text,
+    /// The text without control or format characters, which could hide text,
     /// reorder it or move the cursor in a terminal. `nil` when empty or too long.
-    private static func cleaned(_ reason: String?) -> String? {
-        guard let reason else { return nil }
+    private static func cleaned(_ field: String?, limit: Int) -> String? {
+        guard let field else { return nil }
         var scalars = String.UnicodeScalarView()
         // Format characters (direction overrides, zero width spaces) can reorder or hide text as displayed.
-        for scalar in reason.unicodeScalars where scalar == "\n" || ![.control, .format].contains(scalar.properties.generalCategory) {
+        for scalar in field.unicodeScalars where scalar == "\n" || ![.control, .format].contains(scalar.properties.generalCategory) {
             scalars.append(scalar)
         }
         let text = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.count <= maximumReasonLength else { return nil }
+        guard !text.isEmpty, text.count <= limit else { return nil }
         return text
     }
 }

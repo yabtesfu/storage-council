@@ -128,10 +128,10 @@ private struct Harness {
              {"id": 1, "risk": "medium", "reason": "A project.", "confidence": "low"}]
             """
         let harness = Harness(try Harness.reply(answer, from: provider))
-        let shown = try harness.adapter.prepare([notes, mail, project], provider: provider, model: "typed-model")
+        let shown = try harness.adapter.prepare([notes, mail, project], provider: provider, model: "typed-model", prompt: nil)
         #expect(harness.transport.requests.isEmpty)
 
-        _ = try await harness.adapter.send(shown)
+        _ = try await harness.adapter.send(shown, part: 0)
 
         #expect(harness.transport.requests.count == 1)
         let request = try #require(harness.transport.requests.first)
@@ -177,17 +177,57 @@ private struct Harness {
         }
     }
 
+    /// Each part of an analysis transmits the prompt and its own paragraph of the shown rows.
+    @Test(arguments: AdviceProviderID.allCases)
+    func anAnalysisTransmitsExactlyTheShownParts(_ provider: AdviceProviderID) async throws {
+        let harness = Harness(try Harness.reply("[]", from: provider))
+        let subjects = (0..<60).map { Harness.subject("Files/item\($0)") } + [mail]
+        let opened = try await harness.adapter.prepareAnalysis(subjects, provider: provider, model: "m", prompt: nil)
+        let shown = try harness.adapter.replacingPrompt(of: opened, with: "My own words.")
+        #expect(harness.transport.requests.isEmpty)
+        #expect(shown.id == opened.id && shown.isAnalysis && shown.parts.count == 2)
+        #expect(shown.rows.map(\.id) == Array(0..<60) && shown.excluded.map(\.url) == [mail.url])
+        #expect(shown.instruction.hasPrefix("My own words.\n\n"))
+
+        // The empty answer is an error; only the transmitted bodies matter here.
+        for part in 0..<2 { _ = try? await harness.adapter.send(shown, part: part) }
+
+        #expect(harness.transport.requests.count == 2)
+        for (request, part) in zip(harness.transport.requests, shown.parts) {
+            let sent = try body(request)
+            switch provider {
+            case .anthropic:
+                #expect(sent["system"] as? String == shown.instruction)
+                #expect(sent["messages"] as? [[String: String]] == [["role": "user", "content": part.serializedRows]])
+            case .openAI:
+                #expect(sent["instructions"] as? String == shown.instruction)
+                #expect(sent["input"] as? String == part.serializedRows)
+            }
+        }
+        await #expect(throws: AdviceFailure.self) { try await harness.adapter.send(shown, part: 2) }
+        // A prompt shown but not prepared is never sent.
+        await #expect(throws: AdviceFailure.self) {
+            try await harness.adapter.send(shown.replacing(instruction: "Other.", request: shown.request), part: 0)
+        }
+        #expect(harness.transport.requests.count == 2)
+    }
+
+    @Test func anAnalysisOfPrivateItemsShowsWhyNothingCanBeSent() async throws {
+        let shown = try await Harness().adapter.prepareAnalysis([mail], provider: .anthropic, model: "m", prompt: nil)
+        #expect(shown.isEmpty && shown.isAnalysis && shown.excluded.count == 1)
+    }
+
     @Test func answersReachTheirOwnItemsWhenPrivateOnesAreLeftOut() async throws {
         // Rows are answered out of order.
         let harness = Harness(try Harness.reply("""
             [{"id": 1, "risk": "low", "reason": "Second.", "confidence": "medium"},
              {"id": 0, "risk": "high", "reason": "First.", "confidence": "low"}]
             """))
-        let shown = try harness.adapter.prepare([mail, notes, project], provider: .anthropic, model: "m")
+        let shown = try harness.adapter.prepare([mail, notes, project], provider: .anthropic, model: "m", prompt: nil)
         #expect(shown.sentItems == [notes.url, project.url])
         #expect(shown.excluded == [.init(url: mail.url, reason: "Private data")])
 
-        let answers = try await harness.adapter.send(shown)
+        let answers = try await harness.adapter.send(shown, part: 0)
 
         let source = AdviceVerdict.Source.provider(name: "Anthropic Claude", model: "m", date: Date(timeIntervalSince1970: 1_800_000_000))
         #expect(answers == [
@@ -201,8 +241,8 @@ private struct Harness {
         let folder = AdviceSubject(url: Harness.home.appending(path: "Projects/a b%20c", directoryHint: .isDirectory),
                                    isFolder: true, sizeBytes: 1, categoryName: "Other")
 
-        let shown = try harness.adapter.prepare([folder], provider: .anthropic, model: "m")
-        let answers = try await harness.adapter.send(shown)
+        let shown = try harness.adapter.prepare([folder], provider: .anthropic, model: "m", prompt: nil)
+        let answers = try await harness.adapter.send(shown, part: 0)
 
         #expect(shown.rows.map(\.name) == ["a b%20c"])
         #expect(answers.keys.map(\.self) == [folder.url])
@@ -217,29 +257,29 @@ private struct Harness {
         let npm = scanned(".npm/_cacache")
 
         #expect(harness.adapter.builtInAdvice(for: npm)?.verdict.source == .builtInRule(id: "npm.cache", title: "npm package cache"))
-        let shown = try harness.adapter.prepare([scanned("Library/Mail/x"), npm], provider: .anthropic, model: "m")
+        let shown = try harness.adapter.prepare([scanned("Library/Mail/x"), npm], provider: .anthropic, model: "m", prompt: nil)
         #expect(shown.rows.map(\.path) == ["~/.npm/_cacache"])
         #expect(shown.excluded.count == 1)
-        #expect(try await harness.adapter.send(shown).keys.map(\.self) == [npm.url])
+        #expect(try await harness.adapter.send(shown, part: 0).keys.map(\.self) == [npm.url])
     }
 
     /// Each field the sheet shows is changed in turn; none may be sent.
     @Test(arguments: ["provider", "model", "instruction", "rows", "text", "items", "order", "request"])
     func aPreviewThatDoesNotMatchItsRequestIsNotSent(_ field: String) async throws {
         let harness = Harness(try Harness.reply("[]"))
-        let real = try harness.adapter.prepare([notes, project], provider: .anthropic, model: "m")
+        let real = try harness.adapter.prepare([notes, project], provider: .anthropic, model: "m", prompt: nil)
         let changed = AdviceRequestPreview(
             provider: field == "provider" ? harness.adapter.providers[1] : real.provider,
             model: field == "model" ? "other" : real.model,
             instruction: field == "instruction" ? "Other." : real.instruction,
             rows: field == "rows" ? [] : real.rows,
-            serializedRows: field == "text" ? "[]" : real.serializedRows,
+            parts: [.init(serializedRows: field == "text" ? "[]" : real.serializedRows,
+                          items: field == "items" ? [] : field == "order" ? real.sentItems.reversed() : real.sentItems)],
             excluded: real.excluded,
-            sentItems: field == "items" ? [] : field == "order" ? real.sentItems.reversed() : real.sentItems,
             request: field == "request" ? "not a request" : real.request)
 
         await #expect(throws: AdviceFailure.failed("The request shown is not the one that was prepared, so nothing was sent. Cancel and ask again.")) {
-            try await harness.adapter.send(changed)
+            try await harness.adapter.send(changed, part: 0)
         }
         #expect(harness.transport.requests.isEmpty)
     }
@@ -249,12 +289,12 @@ private struct Harness {
         let subjects = (0...RequestPreparer.maximumRows).map { Harness.subject("Documents/\($0)") }
 
         #expect(throws: AdviceFailure.tooManyItems(limit: RequestPreparer.maximumRows)) {
-            try harness.adapter.prepare(subjects, provider: .anthropic, model: "m")
+            try harness.adapter.prepare(subjects, provider: .anthropic, model: "m", prompt: nil)
         }
     }
 
     @Test func aRequestWithOnlyPrivateItemsIsShownEmpty() throws {
-        let shown = try Harness().adapter.prepare([mail], provider: .anthropic, model: "m")
+        let shown = try Harness().adapter.prepare([mail], provider: .anthropic, model: "m", prompt: nil)
 
         #expect(shown.isEmpty)
         #expect(shown.excluded.map(\.url) == [mail.url])
@@ -274,9 +314,9 @@ private struct Harness {
     ])
     func failuresAreShownWithoutTheKey(_ result: Result<HTTPResponse, TransportFailure>, _ message: String) async throws {
         let harness = Harness(result)
-        let shown = try harness.adapter.prepare([notes], provider: .anthropic, model: "m")
+        let shown = try harness.adapter.prepare([notes], provider: .anthropic, model: "m", prompt: nil)
 
-        let failure = await #expect(throws: AdviceFailure.self) { try await harness.adapter.send(shown) }
+        let failure = await #expect(throws: AdviceFailure.self) { try await harness.adapter.send(shown, part: 0) }
 
         #expect(failure?.message == message)
         // Told apart, so that Settings stops saying the key works.
@@ -286,12 +326,12 @@ private struct Harness {
 
     @Test func aMissingOrUnreadableKeySendsNothing() async throws {
         let missing = Harness(keys: MemoryKeyStore())
-        let shown = try missing.adapter.prepare([notes], provider: .openAI, model: "m")
-        await #expect(throws: AdviceFailure.missingKey(.openAI)) { try await missing.adapter.send(shown) }
+        let shown = try missing.adapter.prepare([notes], provider: .openAI, model: "m", prompt: nil)
+        await #expect(throws: AdviceFailure.missingKey(.openAI)) { try await missing.adapter.send(shown, part: 0) }
 
         let locked = Harness(keys: MemoryKeyStore(failure: .unavailable(status: -25308)))
-        let other = try locked.adapter.prepare([notes], provider: .openAI, model: "m")
-        await #expect(throws: AdviceFailure.failed("The Keychain could not be used (status -25308).")) { try await locked.adapter.send(other) }
+        let other = try locked.adapter.prepare([notes], provider: .openAI, model: "m", prompt: nil)
+        await #expect(throws: AdviceFailure.failed("The Keychain could not be used (status -25308).")) { try await locked.adapter.send(other, part: 0) }
 
         #expect(missing.transport.requests.isEmpty)
         #expect(locked.transport.requests.isEmpty)
@@ -306,7 +346,8 @@ private struct Harness {
             verdict: AdviceVerdict(risk: .medium, reason: "Xcode rebuilds it, but a large project can take a long time to build again.",
                                    source: .builtInRule(id: "xcode.derived-data", title: "Xcode build products")),
             recovery: .rebuildable, owner: "Xcode", runningNote: "Xcode is running and may be using this."))
-        #expect(harness.adapter.builtInAdvice(for: notes) == nil)
+        #expect(harness.adapter.builtInAdvice(for: notes)?.verdict.risk == .high)
+        #expect(harness.adapter.builtInAdvice(for: Harness.subject("somewhere/else.bin")) == nil)
         #expect(harness.transport.requests.isEmpty)
     }
 

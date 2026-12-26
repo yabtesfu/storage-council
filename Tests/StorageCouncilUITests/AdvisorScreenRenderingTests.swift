@@ -10,7 +10,9 @@ import Testing
 /// names. Run with
 /// `STORAGE_COUNCIL_RENDER_DIR=/some/folder swift test --filter AdvisorScreenRendering`.
 @MainActor
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["STORAGE_COUNCIL_RENDER_DIR"] != nil))
+// Serialized: each drawing holds the main actor for a second, which would
+// run out the time another test waits for an answer.
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["STORAGE_COUNCIL_RENDER_DIR"] != nil))
 struct AdvisorScreenRenderingTests {
     private let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["STORAGE_COUNCIL_RENDER_DIR"] ?? "/dev/null")
 
@@ -26,7 +28,11 @@ struct AdvisorScreenRenderingTests {
     private let engine = FakeAdviceEngine(
         rules: ["DerivedData": .low, "Docker.raw": .high, "models": .medium, "Homebrew": .low, ".git": .high],
         answers: ["DerivedData": .medium, "export-final.mov": .high],
-        privateNames: ["Docker.raw"])
+        privateNames: ["Docker.raw"],
+        rowsPerPart: 2,
+        projects: [".git": AdviceProject(name: "site", isOnGitHub: true, lastActivity: Date(), mayHaveUnpushedCommits: true)],
+        descriptions: ["DerivedData": "Build products that Xcode makes from your projects",
+                       "export-final.mov": "A video exported from an editing app"])
 
     private func advisor(keys: FakeKeyStore = FakeKeyStore(saved: [.anthropic])) async -> AdvisorModel {
         let model = AdvisorModel(engine: engine, keyStore: keys, preferencesStore: InMemoryPreferences(), highlightDuration: .seconds(60))
@@ -44,7 +50,7 @@ struct AdvisorScreenRenderingTests {
     }
 
     private func rows(_ advisor: AdvisorModel) -> [ItemRow] {
-        ItemRow.sorted(items.map { ItemRow($0, risk: advisor.advice[$0.url]?.shown?.risk) }, by: [KeyPathComparator(\ItemRow.size, order: .reverse)])
+        ItemRow.sorted(items.map { ItemRow($0, advice: advisor.advice[$0.url]) }, by: [KeyPathComparator(\ItemRow.size, order: .reverse)])
     }
 
     private func summary(_ rows: [ItemRow]) -> RiskSummary {
@@ -55,7 +61,7 @@ struct AdvisorScreenRenderingTests {
         return summary
     }
 
-    private func window(_ advisor: AdvisorModel, selected: Int) -> some View {
+    private func window(_ advisor: AdvisorModel, selected: Int, systemItems: Int = 0) -> some View {
         let rows = rows(advisor)
         var result = ScanResult(root: URL(fileURLWithPath: "/System/Volumes/Data"))
         result.largestItems[.developerFiles] = items
@@ -63,12 +69,15 @@ struct AdvisorScreenRenderingTests {
         total.add(logical: 160_000_000_000, allocated: 160_000_000_000)
         result.categories[.developerFiles] = total
         return HStack(spacing: 0) {
-            CategoryDetail(category: .developerFiles, result: result, rows: rows, selection: .constant([rows[selected].id]),
-                           sortOrder: .constant([KeyPathComparator(\ItemRow.size, order: .reverse)]),
-                           advisor: advisor, riskSummary: summary(rows))
+            VStack(spacing: 0) {
+                AnalysisStatus(advisor: advisor)
+                CategoryDetail(category: .developerFiles, result: result, rows: rows, selection: .constant([rows[selected].id]),
+                               sortOrder: .constant([KeyPathComparator(\ItemRow.size, order: .reverse)]),
+                               advisor: advisor, riskSummary: summary(rows), systemItemCount: systemItems)
+            }
             Divider()
             AdviceInspector(advisor: advisor, rows: [rows[selected]], categoryName: "Developer files")
-                .frame(width: 330)
+                .frame(width: 290)
         }
     }
 
@@ -87,6 +96,38 @@ struct AdvisorScreenRenderingTests {
         model.resultReplaced()
         model.checkBuiltIn([grown])
         try renderPNG(window(model, selected: 1), size: CGSize(width: 1100, height: 640), to: output, as: "advice-outdated")
+    }
+
+    /// The detail area of a 1000 point wide window: 750 beside the sidebar.
+    @Test func analysisInTheSmallestWindow() async throws {
+        let size = CGSize(width: 750, height: 528)
+        let subjects = items.map { ItemRow.subject(for: $0, categoryName: "Developer files") }
+        let finished = await advisor()
+        await finished.prepareAnalysis(for: subjects)
+        let request = try #require(finished.pendingRequest)
+        try renderPNG(SendConfirmationSheet(advisor: finished, request: request), size: CGSize(width: 640, height: 780), to: output, as: "analysis-sheet")
+        finished.usePrompt(String(repeating: "x", count: FakeAdviceEngine.promptLimit + 1))
+        try renderPNG(SendConfirmationSheet(advisor: finished, request: request), size: CGSize(width: 640, height: 780), to: output, as: "analysis-sheet-long-prompt")
+        finished.useSuggestedPrompt()
+        finished.sendPending()
+        try await waitUntil { finished.analysis?.phase == .finished }
+        let project = try #require(rows(finished).firstIndex { $0.name == ".git" })
+        try renderPNG(window(finished, selected: project, systemItems: 12), size: size, to: output, as: "analysis-finished")
+
+        let running = AdvisorModel(engine: FakeAdviceEngine(waitsForCancellation: true), keyStore: FakeKeyStore(saved: [.anthropic]),
+                                   preferencesStore: InMemoryPreferences())
+        await running.refreshKeyStatus()
+        await running.prepareAnalysis(for: subjects)
+        running.sendPending()
+        try renderPNG(window(running, selected: 0, systemItems: 1), size: size, to: output, as: "analysis-running")
+        running.stopAnalysis()
+    }
+
+    @Test func onlySystemItems() async throws {
+        let result = ScanResult(root: URL(fileURLWithPath: "/System/Volumes/Data"))
+        let view = CategoryDetail(category: .systemFiles, result: result, rows: [], selection: .constant([]),
+                                  sortOrder: .constant([]), advisor: await advisor(), systemItemCount: 100)
+        try renderPNG(view, size: CGSize(width: 750, height: 528), to: output, as: "only-system-files")
     }
 
     @Test func inspectorStates() async throws {

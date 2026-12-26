@@ -43,11 +43,14 @@ public struct Verdict: Equatable, Sendable {
     public var source: VerdictSource
     /// Present for AI answers only.
     public var confidence: Confidence?
+    /// What the item is, in the provider's own words, if it said so readably.
+    public var what: String?
 
-    public init(risk: RemovalRisk, reason: String, source: VerdictSource, confidence: Confidence? = nil) {
+    public init(risk: RemovalRisk, reason: String, source: VerdictSource, confidence: Confidence? = nil, what: String? = nil) {
         self.risk = risk
         self.reason = reason
         self.source = source
         self.confidence = confidence
+        self.what = what
     }
 }

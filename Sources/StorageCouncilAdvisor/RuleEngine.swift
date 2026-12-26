@@ -10,6 +10,8 @@ public struct RuleAdvice: Equatable, Sendable {
     /// The owner of a matching rule that is running now, so that it may be using
     /// the item. The decisive rule's owner is preferred.
     public let runningOwner: OwningApp?
+    /// The Git project the item belongs to, if any.
+    public let project: GitProject?
 
     public var owningAppRunning: Bool { runningOwner != nil }
 
@@ -28,19 +30,25 @@ public struct RuleAdvice: Equatable, Sendable {
 /// Rules look at the item's path only, not at what a folder holds, so a folder
 /// that contains a riskier location gets the verdict for the folder itself. Equal risks go to the rule
 /// that names more of the path, then to the lower id.
+///
+/// An item in a Git project also matches a project rule, which replaces the
+/// rule about the personal folder the project happens to be in, but no other.
 public struct RuleEngine: Sendable {
     private let rules: [AdvisorRule]
     private let foldedHomes: [[String]]
     private let runningApps: any RunningAppChecker
+    private let projects: any ProjectFinder
 
     public init(
         rules: [AdvisorRule] = BuiltInRules.all,
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
-        runningApps: any RunningAppChecker = NoRunningApps()
+        runningApps: any RunningAppChecker = NoRunningApps(),
+        projects: any ProjectFinder = NoProjects()
     ) {
         self.rules = rules
         self.foldedHomes = PathResolution.forms(of: home).filter { !$0.isEmpty }.map { $0.map(PathResolution.folded) }
         self.runningApps = runningApps
+        self.projects = projects
     }
 
     public func advise(for item: AdvisorItem) -> RuleAdvice? {
@@ -54,7 +62,12 @@ public struct RuleEngine: Sendable {
         guard let physical = PathResolution.physical(raw).map(PathResolution.withoutDataVolume) else { return nil }
         let folded = (physical == spelled ? [spelled] : [spelled, physical]).map { $0.map(PathResolution.folded) }
 
-        let matched = rules.filter { rule in folded.allSatisfy { matches(rule.pattern, folded: $0) } }
+        var matched = rules.filter { rule in folded.allSatisfy { matches(rule.pattern, folded: $0) } }
+        let membership = projects.membership(ofPath: item.path)
+        if let membership {
+            matched.removeAll(where: \.yieldsToProject)
+            matched.append(membership.isRebuildable ? BuiltInRules.projectRebuildable : BuiltInRules.projectFile)
+        }
         guard let decisive = matched.min(by: Self.moreImportant) else { return nil }
         let ordered = [decisive] + matched.filter { $0.id != decisive.id }.sorted(by: Self.moreImportant)
         let runningOwner = ordered.compactMap(\.owner).first {
@@ -64,7 +77,8 @@ public struct RuleEngine: Sendable {
             rule: decisive,
             alsoMatched: matched.map(\.id).filter { $0 != decisive.id }.sorted(),
             verdict: Verdict(risk: decisive.risk, reason: decisive.reason, source: .builtInRule(id: decisive.id)),
-            runningOwner: runningOwner)
+            runningOwner: runningOwner,
+            project: membership?.project)
     }
 
     private func matches(_ pattern: PathPattern, folded path: [String]) -> Bool {

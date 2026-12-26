@@ -55,6 +55,17 @@ public final class ScanModel {
     /// The same rows in the scanner's order, built once per category and
     /// result so that a new sort order only sorts.
     private var listedRows: [ItemRow] = []
+    /// Whether the lists include macOS's own files.
+    public var showsSystemItems = false {
+        didSet {
+            guard showsSystemItems != oldValue else { return }
+            listItems()
+            selectedItems.formIntersection(itemRows.map(\.id))
+        }
+    }
+    /// macOS's own files among the selected category's largest items,
+    /// counted whether they are shown or not.
+    private(set) var systemItemCount = 0
     /// Sizes of the listed rows by the risk the advisor shows.
     private(set) var riskSummary = RiskSummary()
     /// `nil` when the app offers no advice; the table then has no risk column.
@@ -75,6 +86,7 @@ public final class ScanModel {
 
     public let root: URL
     private let scanner: DirectoryScanner
+    private let systemItems: SystemItemCheck
     private(set) var scanTask: Task<Void, Never>?
     /// Saving the last finished scan to the history, kept for tests.
     private(set) var historyTask: Task<Void, Never>?
@@ -89,10 +101,12 @@ public final class ScanModel {
         scanner: DirectoryScanner = DirectoryScanner(),
         advisor: AdvisorModel? = nil,
         cleanup: CleanupModel? = nil,
-        history: HistoryModel? = nil
+        history: HistoryModel? = nil,
+        systemItems: SystemItemCheck = .none
     ) {
         self.root = root
         self.scanner = scanner
+        self.systemItems = systemItems
         self.advisor = advisor
         self.cleanup = cleanup
         self.history = history
@@ -194,10 +208,9 @@ public final class ScanModel {
             }
             // Drop selected rows the new result no longer lists, so Show in
             // Finder never receives a path that is gone.
-            let listed = Set((selectedCategory.flatMap { scanned.largestItems[$0] } ?? []).map(\.url))
-            selectedItems.formIntersection(listed)
             // A changed category was already listed by its didSet.
             if selectedCategory == previousCategory { listItems() }
+            selectedItems.formIntersection(itemRows.map(\.id))
             phase = .finished
         case .failure(is CancellationError):
             phase = .cancelled
@@ -242,13 +255,36 @@ public final class ScanModel {
         return movedComponents.contains { components(item, areWithin: $0, strictly: false) }
     }
 
+    /// A category's largest items that are still in place.
+    private func currentItems(in category: FileCategory) -> [CategoryItem] {
+        let items = result?.largestItems[category] ?? []
+        return movedItems.isEmpty ? items : items.filter { !isMoved($0.url) }
+    }
+
+    /// The largest items of every category, without macOS's own files, for
+    /// one analysis. A folder listed in several categories is included once,
+    /// under the category that holds most of it.
+    var analysisSubjects: [AdviceSubject] {
+        var subjects: [URL: AdviceSubject] = [:]
+        for row in categoryRows {
+            for item in currentItems(in: row.category) where !systemItems.isSystemItem(item.url) {
+                let subject = ItemRow.subject(for: item, categoryName: row.category.title)
+                if let known = subjects[item.url], known.sizeBytes >= subject.sizeBytes { continue }
+                subjects[item.url] = subject
+            }
+        }
+        return subjects.values.sorted { ($0.sizeBytes, $1.url.path) > ($1.sizeBytes, $0.url.path) }
+    }
+
     private func listItems() {
-        var items = selectedCategory.flatMap { result?.largestItems[$0] } ?? []
-        if !movedItems.isEmpty { items.removeAll { isMoved($0.url) } }
+        var items = selectedCategory.map(currentItems) ?? []
+        let isSystemItem = items.map { systemItems.isSystemItem($0.url) }
+        systemItemCount = isSystemItem.count { $0 }
+        if !showsSystemItems { items = zip(items, isSystemItem).filter { !$1 }.map(\.0) }
         if let advisor, let category = selectedCategory {
             advisor.checkBuiltIn(items.map { ItemRow.subject(for: $0, categoryName: category.title) })
         }
-        listedRows = items.map { ItemRow($0, risk: advisor?.advice[$0.url]?.shown?.risk) }
+        listedRows = items.map { ItemRow($0, advice: advisor?.advice[$0.url]) }
         itemRows = ItemRow.sorted(listedRows, by: itemSortOrder)
         var summary = RiskSummary()
         for row in listedRows {
@@ -316,6 +352,8 @@ struct ItemRow: Identifiable {
     /// 0 for high, then medium, low impact, and rows without a verdict last,
     /// so the column's first click, which sorts ascending, puts high first.
     let riskRank: Int
+    /// What the item is, in a few words, if anything is known.
+    let what: String?
     // Bridged once here: comparing Swift strings with
     // `localizedStandardCompare` bridges both sides on every comparison,
     // which made a sort of 100,000 names about seven times slower.
@@ -328,7 +366,12 @@ struct ItemRow: Identifiable {
         self.init(item, risk: nil)
     }
 
-    init(_ item: CategoryItem, risk: AdviceRisk?) {
+    init(_ item: CategoryItem, advice: ItemAdvice?) {
+        self.init(item, risk: advice?.shown?.risk, what: advice?.what)
+    }
+
+    init(_ item: CategoryItem, risk: AdviceRisk?, what: String? = nil) {
+        self.what = what
         self.item = item
         name = item.url.lastPathComponent
         location = (item.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath

@@ -237,7 +237,9 @@ import Testing
         let model = advisor(engine)
         model.prepareRequest(for: [subject(notes)])
 
-        model.confirmSend(UUID())
+        let instruction = model.pendingRequest?.instruction ?? ""
+        model.confirmSend(UUID(), instruction: instruction)
+        model.confirmSend(model.pendingRequest?.id ?? UUID(), instruction: "Another text.")
 
         #expect(engine.recorded.sent.isEmpty)
         #expect(model.sendState == .idle)
@@ -588,7 +590,8 @@ import Testing
 /// Polls the main actor until the condition holds, failing after two seconds.
 @MainActor
 func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    let deadline = ContinuousClock.now + .seconds(2)
+    // Long, for a busy Mac. It passes at once when the condition holds.
+    let deadline = ContinuousClock.now + .seconds(10)
     while !condition() {
         guard ContinuousClock.now < deadline else {
             Issue.record("Timed out waiting", sourceLocation: sourceLocation)

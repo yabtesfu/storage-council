@@ -46,8 +46,11 @@ import Testing
         let table = try #require(Self.tableView(in: host))
 
         var sorted = 0
+        // "What It Is" is free text, so it alone has no order.
+        let unsorted = table.tableColumns.filter { $0.sortDescriptorPrototype == nil }.map(\.title)
+        #expect(unsorted == (withAdvisor ? ["What It Is"] : []))
         for column in table.tableColumns {
-            let prototype = try #require(column.sortDescriptorPrototype, "No sort descriptor for \(column.title)")
+            guard let prototype = column.sortDescriptorPrototype else { continue }
             let reversed = try #require(prototype.reversedSortDescriptor as? NSSortDescriptor)
             for descriptor in [prototype, reversed] {
                 table.sortDescriptors = [descriptor]

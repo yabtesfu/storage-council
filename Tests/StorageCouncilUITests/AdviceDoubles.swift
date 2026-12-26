@@ -9,6 +9,10 @@ final class FakeAdviceEngine: AdviceEngine {
         var builtIn: [URL] = []
         var prepared: [[AdviceSubject]] = []
         var sent: [UUID] = []
+        /// The part of each send, in order.
+        var parts: [Int] = []
+        /// The instruction of each send, in order.
+        var instructions: [String] = []
         var sawCancellation = false
         /// Sends that returned answers.
         var returned = 0
@@ -21,6 +25,10 @@ final class FakeAdviceEngine: AdviceEngine {
     let rules: [String: AdviceRisk]
     /// Answer risk by file name; a name missing here gets no answer.
     let answers: [String: AdviceRisk]
+    /// The project of an item, by file name.
+    let projects: [String: AdviceProject]
+    /// What the answer calls an item, by file name.
+    let descriptions: [String: String]
     /// Names the privacy filter would keep on the Mac.
     let privateNames: Set<String>
     let sendFailure: AdviceFailure?
@@ -35,8 +43,17 @@ final class FakeAdviceEngine: AdviceEngine {
     let keyChecks: [Result<AdviceKeyCheck, AdviceFailure>]
     /// Holds the first key check until `releaseFirstKeyCheck()`.
     let holdsFirstKeyCheck: Bool
+    /// Rows in each part of an analysis.
+    let rowsPerPart: Int
+    /// Failures by part, one per attempt; a part without any left is answered.
+    private let partFailures: Mutex<[Int: [AdviceFailure]]>
+    let suggestedPrompt = "Suggested prompt."
+    static let promptLimit = 40
     private let firstKeyCheckReleased = Mutex(false)
     private let firstSendReleased = Mutex(false)
+    /// Holds `prepareAnalysis` until `releasePreparation()`.
+    let holdsPreparation: Bool
+    private let preparationReleased = Mutex(false)
     let answerDate = Date(timeIntervalSince1970: 1_800_000_000)
     private let calls = Mutex(Calls())
 
@@ -54,8 +71,18 @@ final class FakeAdviceEngine: AdviceEngine {
         holdsFirstSend: Bool = false,
         unsentAnswers: [URL] = [],
         keyChecks: [Result<AdviceKeyCheck, AdviceFailure>] = [.success(.works)],
-        holdsFirstKeyCheck: Bool = false
+        holdsFirstKeyCheck: Bool = false,
+        rowsPerPart: Int = 2,
+        partFailures: [Int: [AdviceFailure]] = [:],
+        projects: [String: AdviceProject] = [:],
+        descriptions: [String: String] = [:],
+        holdsPreparation: Bool = false
     ) {
+        self.holdsPreparation = holdsPreparation
+        self.projects = projects
+        self.descriptions = descriptions
+        self.rowsPerPart = rowsPerPart
+        self.partFailures = Mutex(partFailures)
         self.keyChecks = keyChecks
         self.holdsFirstKeyCheck = holdsFirstKeyCheck
         self.providers = providers
@@ -75,6 +102,10 @@ final class FakeAdviceEngine: AdviceEngine {
         firstSendReleased.withLock { $0 = true }
     }
 
+    func releasePreparation() {
+        preparationReleased.withLock { $0 = true }
+    }
+
     func releaseFirstKeyCheck() {
         firstKeyCheckReleased.withLock { $0 = true }
     }
@@ -85,7 +116,7 @@ final class FakeAdviceEngine: AdviceEngine {
             return calls.keyChecks.count
         }
         if holdsFirstKeyCheck && count == 1 {
-            while !firstKeyCheckReleased.withLock({ $0 }) { await Task.yield() }
+            while !firstKeyCheckReleased.withLock({ $0 }) { await pause() }
         }
         return try keyChecks[min(count, keyChecks.count) - 1].get()
     }
@@ -97,47 +128,78 @@ final class FakeAdviceEngine: AdviceEngine {
             verdict: AdviceVerdict(risk: risk, reason: "Rule reason for \(subject.url.lastPathComponent).",
                                    source: .builtInRule(id: "test.rule", title: "Test rule")),
             recovery: .downloadable,
-            owner: "Test App")
+            owner: "Test App",
+            project: projects[subject.url.lastPathComponent])
     }
 
-    func prepare(_ subjects: [AdviceSubject], provider: AdviceProviderID, model: String) throws(AdviceFailure) -> AdviceRequestPreview {
+    func prepare(_ subjects: [AdviceSubject], provider: AdviceProviderID, model: String, prompt: String?) throws(AdviceFailure) -> AdviceRequestPreview {
+        try preview(subjects, provider: provider, model: model, prompt: prompt, rowsPerPart: .max, isAnalysis: false)
+    }
+
+    func prepareAnalysis(_ subjects: [AdviceSubject], provider: AdviceProviderID, model: String, prompt: String?) async throws(AdviceFailure) -> AdviceRequestPreview {
+        // Built first: the prompt can change while a slow preparation runs.
+        let request = try preview(subjects, provider: provider, model: model, prompt: prompt, rowsPerPart: rowsPerPart, isAnalysis: true)
+        while holdsPreparation, !preparationReleased.withLock({ $0 }) { await pause() }
+        return request
+    }
+
+    func replacingPrompt(of preview: AdviceRequestPreview, with prompt: String?) throws(AdviceFailure) -> AdviceRequestPreview {
+        preview.replacing(instruction: try instruction(prompt), request: preview.request)
+    }
+
+    private func instruction(_ prompt: String?) throws(AdviceFailure) -> String {
+        let prompt = prompt ?? suggestedPrompt
+        guard prompt.count <= Self.promptLimit else { throw .failed("Too long.") }
+        return prompt + " Fixed part."
+    }
+
+    private func preview(_ subjects: [AdviceSubject], provider: AdviceProviderID, model: String, prompt: String?,
+                         rowsPerPart: Int, isAnalysis: Bool) throws(AdviceFailure) -> AdviceRequestPreview {
+        let instruction = try instruction(prompt)
         calls.withLock { $0.prepared.append(subjects) }
         if let prepareFailure { throw prepareFailure }
         let sent = subjects.filter { !privateNames.contains($0.url.lastPathComponent) }
         let rows = sent.enumerated().map { index, subject in
             AdviceRequestPreview.Row(id: index, name: subject.url.lastPathComponent, path: "~/\(subject.url.lastPathComponent)",
-                                     isFolder: subject.isFolder, sizeBytes: subject.sizeBytes, modified: nil, created: nil)
+                                     isFolder: subject.isFolder, sizeBytes: subject.sizeBytes, modified: nil, created: nil,
+                                     project: projects[subject.url.lastPathComponent])
         }
         return AdviceRequestPreview(
             provider: providers.first { $0.id == provider }!,
             model: model,
-            instruction: "Test instruction.",
+            instruction: instruction,
             rows: rows,
-            serializedRows: rows.map(\.path).joined(separator: "\n"),
+            parts: stride(from: 0, to: max(rows.count, 1), by: rowsPerPart).map { start in
+                let end = min(rows.count, start + rowsPerPart)
+                return .init(serializedRows: rows[start..<end].map(\.path).joined(separator: "\n"), items: sent[start..<end].map(\.url))
+            },
             excluded: subjects.filter { privateNames.contains($0.url.lastPathComponent) }.map { .init(url: $0.url, reason: "Private app data") },
-            sentItems: sent.map(\.url),
+            isAnalysis: isAnalysis,
             request: sent.map(\.url))
     }
 
-    func send(_ preview: AdviceRequestPreview) async throws(AdviceFailure) -> [URL: AdviceVerdict] {
+    func send(_ preview: AdviceRequestPreview, part: Int) async throws(AdviceFailure) -> [URL: AdviceVerdict] {
         let isFirst = calls.withLock { calls in
             calls.sent.append(preview.id)
+            calls.parts.append(part)
+            calls.instructions.append(preview.instruction)
             return calls.sent.count == 1
         }
         if holdsFirstSend && isFirst {
-            while !firstSendReleased.withLock({ $0 }) { await Task.yield() }
+            while !firstSendReleased.withLock({ $0 }) { await pause() }
         } else if waitsForCancellation {
-            while !Task.isCancelled { await Task.yield() }
+            while !Task.isCancelled { await pause() }
             calls.withLock { $0.sawCancellation = true }
             throw .failed("The request was cancelled.")
         }
+        if let failure = partFailures.withLock({ $0[part]?.isEmpty == false ? $0[part]?.removeFirst() : nil }) { throw failure }
         if let sendFailure { throw sendFailure }
         var verdicts: [URL: AdviceVerdict] = [:]
-        for url in preview.sentItems {
+        for url in preview.parts[part].items {
             guard let risk = answers[url.lastPathComponent] else { continue }
             verdicts[url] = AdviceVerdict(risk: risk, reason: "Answer for \(url.lastPathComponent).",
                                           source: .provider(name: preview.provider.name, model: preview.model, date: answerDate),
-                                          confidence: .medium)
+                                          confidence: .medium, what: descriptions[url.lastPathComponent])
         }
         calls.withLock { $0.returned += 1 }
         for url in unsentAnswers {
@@ -239,6 +301,13 @@ final class InMemoryPreferences: AdvicePreferencesStore {
 extension AdvisorModel {
     /// Presses Send on the sheet that shows the pending request.
     func sendPending() {
-        if let id = pendingRequest?.id { confirmSend(id) }
+        if let request = pendingRequest { confirmSend(request.id, instruction: request.instruction) }
     }
+}
+
+/// Waits between two looks at a condition. A loop that only yields keeps a
+/// thread busy, and several of them delay every timer in the test run.
+private func pause() async {
+    // After a cancellation the sleep returns at once.
+    if (try? await Task.sleep(for: .milliseconds(1))) == nil { await Task.yield() }
 }

@@ -309,6 +309,44 @@ import Testing
     }
 }
 
+@MainActor
+@Suite struct SystemItemListTests {
+    private let hidden = SystemItemCheck { $0.lastPathComponent.hasPrefix("system") }
+
+    /// Files whose name starts with "system" stand in for macOS's own.
+    private func scanned(advisor: AdvisorModel? = nil) async throws -> (Fixture, ScanModel) {
+        let fixture = try Fixture()
+        try fixture.write("system.mp4", bytes: 90_000)
+        try fixture.write("mine.mp4", bytes: 50_000)
+        try fixture.write("mine.png", bytes: 20_000)
+        try fixture.write("system.zip", bytes: 10_000)
+        let model = ScanModel(root: fixture.url, scanner: DirectoryScanner(folderLabels: [:]), advisor: advisor, systemItems: hidden)
+        await model.scan()
+        return (fixture, model)
+    }
+
+    @Test func systemFilesAreHiddenUntilAskedForAndStillCounted() async throws {
+        let (_, model) = try await scanned()
+        #expect(model.selectedCategory == .videos)
+        #expect(model.itemRows.map(\.name) == ["mine.mp4"] && model.systemItemCount == 1)
+        #expect(model.categoryRows.first?.size.logicalSize == 140_000)
+
+        model.showsSystemItems = true
+        #expect(model.itemRows.map(\.name) == ["system.mp4", "mine.mp4"] && model.systemItemCount == 1)
+        model.selectedItems = Set(model.itemRows.map(\.id))
+        model.showsSystemItems = false
+        // A hidden row must not stay selected, or an action would include it unseen.
+        #expect(model.selectedItems == Set(model.itemRows.map(\.id)) && model.selectedItems.count == 1)
+    }
+
+    @Test func anAnalysisCoversEveryTypeWithoutSystemFiles() async throws {
+        let (_, model) = try await scanned(advisor: AdvisorModel(engine: FakeAdviceEngine(), keyStore: FakeKeyStore(), preferencesStore: InMemoryPreferences()))
+        model.showsSystemItems = true
+        #expect(model.analysisSubjects.map(\.url.lastPathComponent) == ["mine.mp4", "mine.png"])
+        #expect(model.analysisSubjects.map(\.categoryName) == [FileCategory.videos.title, FileCategory.images.title])
+    }
+}
+
 /// A uniquely named directory under the system temporary directory, deleted on deinit.
 private final class Fixture {
     let url: URL

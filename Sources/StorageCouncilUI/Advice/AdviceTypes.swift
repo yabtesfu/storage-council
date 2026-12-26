@@ -65,12 +65,32 @@ public struct AdviceVerdict: Equatable, Sendable {
     public var source: Source
     /// Present for a provider's answer only.
     public var confidence: AdviceConfidence?
+    /// What the item is, in the provider's own words.
+    public var what: String?
 
-    public init(risk: AdviceRisk, reason: String, source: Source, confidence: AdviceConfidence? = nil) {
+    public init(risk: AdviceRisk, reason: String, source: Source, confidence: AdviceConfidence? = nil, what: String? = nil) {
         self.risk = risk
         self.reason = reason
         self.source = source
         self.confidence = confidence
+        self.what = what
+    }
+}
+
+/// The Git project an item belongs to, as the Mac's own files describe it.
+public struct AdviceProject: Equatable, Sendable {
+    public var name: String
+    /// `nil` when it could not be told.
+    public var isOnGitHub: Bool?
+    public var lastActivity: Date?
+    /// `nil` when Git's records could not be read.
+    public var mayHaveUnpushedCommits: Bool?
+
+    public init(name: String, isOnGitHub: Bool?, lastActivity: Date? = nil, mayHaveUnpushedCommits: Bool? = nil) {
+        self.name = name
+        self.isOnGitHub = isOnGitHub
+        self.lastActivity = lastActivity
+        self.mayHaveUnpushedCommits = mayHaveUnpushedCommits
     }
 }
 
@@ -82,12 +102,14 @@ public struct BuiltInAdvice: Equatable, Sendable {
     /// Set when the owning app is running and may be using the item. The
     /// risk is not changed by it.
     public var runningNote: String?
+    public var project: AdviceProject?
 
-    public init(verdict: AdviceVerdict, recovery: AdviceRecovery, owner: String? = nil, runningNote: String? = nil) {
+    public init(verdict: AdviceVerdict, recovery: AdviceRecovery, owner: String? = nil, runningNote: String? = nil, project: AdviceProject? = nil) {
         self.verdict = verdict
         self.recovery = recovery
         self.owner = owner
         self.runningNote = runningNote
+        self.project = project
     }
 }
 
@@ -131,6 +153,14 @@ public struct ItemAdvice: Equatable, Sendable {
         guard let answer = currentAnswer else { return builtIn?.verdict }
         guard let rule = builtIn?.verdict else { return answer }
         return answer.risk > rule.risk ? answer : rule
+    }
+
+    /// What the item is, in a few words: the provider's, or the rule's name
+    /// with the project it found.
+    public var what: String? {
+        if let what = currentAnswer?.what { return what }
+        guard let builtIn, case .builtInRule(_, let title) = builtIn.verdict.source else { return nil }
+        return builtIn.project.map { "\(title), \($0.name)" } ?? title
     }
 
     public var sourcesDisagree: Bool {
@@ -178,8 +208,9 @@ public struct AdviceRequestPreview: Identifiable, Sendable {
         public let sizeBytes: Int64
         public let modified: Date?
         public let created: Date?
+        public let project: AdviceProject?
 
-        public init(id: Int, name: String, path: String, isFolder: Bool, sizeBytes: Int64, modified: Date?, created: Date?) {
+        public init(id: Int, name: String, path: String, isFolder: Bool, sizeBytes: Int64, modified: Date?, created: Date?, project: AdviceProject? = nil) {
             self.id = id
             self.name = name
             self.path = path
@@ -187,6 +218,20 @@ public struct AdviceRequestPreview: Identifiable, Sendable {
             self.sizeBytes = sizeBytes
             self.modified = modified
             self.created = created
+            self.project = project
+        }
+    }
+
+    /// One of the messages the request is sent in.
+    public struct Part: Equatable, Sendable {
+        /// The rows in the form that is transmitted.
+        public let serializedRows: String
+        /// The items behind the rows, in the same order.
+        public let items: [URL]
+
+        public init(serializedRows: String, items: [URL]) {
+            self.serializedRows = serializedRows
+            self.items = items
         }
     }
 
@@ -206,38 +251,52 @@ public struct AdviceRequestPreview: Identifiable, Sendable {
     public let id = UUID()
     public let provider: AdviceProvider
     public let model: String
-    public let instruction: String
+    /// Sent with every part.
+    public private(set) var instruction: String
+    /// The rows of all parts, numbered from 0 throughout.
     public let rows: [Row]
-    /// The rows in the form that is transmitted.
-    public let serializedRows: String
+    public let parts: [Part]
     public let excluded: [Excluded]
-    /// The items behind `rows`, in the same order.
-    public let sentItems: [URL]
+    /// Whether this covers the whole scan and runs without the sheet.
+    public let isAnalysis: Bool
     /// The engine's own request, which `AdviceEngine.send` transmits
     /// unchanged. The screens never read it.
-    public let request: any Sendable
+    public private(set) var request: any Sendable
 
     public init(
         provider: AdviceProvider,
         model: String,
         instruction: String,
         rows: [Row],
-        serializedRows: String,
+        parts: [Part],
         excluded: [Excluded],
-        sentItems: [URL],
+        isAnalysis: Bool = false,
         request: any Sendable
     ) {
         self.provider = provider
         self.model = model
         self.instruction = instruction
         self.rows = rows
-        self.serializedRows = serializedRows
+        self.parts = parts
         self.excluded = excluded
-        self.sentItems = sentItems
+        self.isAnalysis = isAnalysis
         self.request = request
     }
 
+    /// The same rows with another instruction. It keeps its identity, so the
+    /// sheet that shows it stays open while the user types a prompt.
+    func replacing(instruction: String, request: any Sendable) -> AdviceRequestPreview {
+        var copy = self
+        copy.instruction = instruction
+        copy.request = request
+        return copy
+    }
+
     public var isEmpty: Bool { rows.isEmpty }
+    /// The items behind `rows`, in the same order.
+    public var sentItems: [URL] { parts.flatMap(\.items) }
+    /// The rows of every part, one part per paragraph.
+    public var serializedRows: String { parts.map(\.serializedRows).joined(separator: "\n\n") }
 }
 
 /// A failure the screens can show. Messages never contain an API key.
@@ -247,6 +306,8 @@ public enum AdviceFailure: Error, Equatable, Sendable {
     case invalidKey
     /// The provider did not accept the saved key for a request.
     case refusedKey(String)
+    /// Too many requests for now; the same request may succeed a little later.
+    case rateLimited(String)
     case failed(String)
 
     public var message: String {
@@ -254,7 +315,7 @@ public enum AdviceFailure: Error, Equatable, Sendable {
         case .missingKey: "No API key is saved for this provider. Add one in Settings."
         case .tooManyItems(let limit): "One request can ask about at most \(limit) items. Select fewer items."
         case .invalidKey: "That does not look like an API key. Paste the whole key, without spaces."
-        case .refusedKey(let message), .failed(let message): message
+        case .refusedKey(let message), .rateLimited(let message), .failed(let message): message
         }
     }
 }
@@ -274,11 +335,18 @@ public protocol AdviceEngine: Sendable {
     var providers: [AdviceProvider] { get }
     /// Local rules only, without network.
     func builtInAdvice(for subject: AdviceSubject) -> BuiltInAdvice?
+    /// The prompt used until the user writes another.
+    var suggestedPrompt: String { get }
     /// Builds the complete request, leaving private items out. Sends nothing.
-    func prepare(_ subjects: [AdviceSubject], provider: AdviceProviderID, model: String) throws(AdviceFailure) -> AdviceRequestPreview
-    /// Transmits the prepared request and nothing else. One verdict per sent
-    /// item, keyed by the item's URL.
-    func send(_ preview: AdviceRequestPreview) async throws(AdviceFailure) -> [URL: AdviceVerdict]
+    /// Without a prompt the suggested one is used.
+    func prepare(_ subjects: [AdviceSubject], provider: AdviceProviderID, model: String, prompt: String?) throws(AdviceFailure) -> AdviceRequestPreview
+    /// Like `prepare`, for any number of items, split into parts.
+    func prepareAnalysis(_ subjects: [AdviceSubject], provider: AdviceProviderID, model: String, prompt: String?) async throws(AdviceFailure) -> AdviceRequestPreview
+    /// The same request with another prompt. Reads no files and sends nothing.
+    func replacingPrompt(of preview: AdviceRequestPreview, with prompt: String?) throws(AdviceFailure) -> AdviceRequestPreview
+    /// Transmits one part of the prepared request and nothing else. One
+    /// verdict per item of the part, keyed by the item's URL.
+    func send(_ preview: AdviceRequestPreview, part: Int) async throws(AdviceFailure) -> [URL: AdviceVerdict]
     /// Asks the provider whether the saved key works with the model. Sends
     /// the key and the model's ID, and nothing about any item.
     func checkKey(for provider: AdviceProviderID, model: String) async throws(AdviceFailure) -> AdviceKeyCheck
@@ -298,6 +366,8 @@ public struct AdvicePreferences: Equatable, Sendable {
     public var provider: AdviceProviderID = .anthropic
     /// Models the user chose or typed, by provider. A missing entry means the default.
     public var models: [AdviceProviderID: String] = [:]
+    /// The user's own prompt. `nil` means the suggested one.
+    public var prompt: String?
 
     public init() {}
 }
@@ -310,6 +380,7 @@ public protocol AdvicePreferencesStore: Sendable {
 /// Keeps preferences in the app's user defaults.
 public struct UserDefaultsAdvicePreferences: AdvicePreferencesStore {
     private static let providerKey = "advisor.provider"
+    private static let promptKey = "advisor.prompt"
     private static func modelKey(_ provider: AdviceProviderID) -> String { "advisor.model.\(provider.rawValue)" }
 
     public init() {}
@@ -320,6 +391,7 @@ public struct UserDefaultsAdvicePreferences: AdvicePreferencesStore {
         if let raw = defaults.string(forKey: Self.providerKey), let provider = AdviceProviderID(rawValue: raw) {
             preferences.provider = provider
         }
+        preferences.prompt = defaults.string(forKey: Self.promptKey)
         for provider in AdviceProviderID.allCases {
             if let model = defaults.string(forKey: Self.modelKey(provider)) {
                 preferences.models[provider] = model
@@ -331,6 +403,7 @@ public struct UserDefaultsAdvicePreferences: AdvicePreferencesStore {
     public func save(_ preferences: AdvicePreferences) {
         let defaults = UserDefaults.standard
         defaults.set(preferences.provider.rawValue, forKey: Self.providerKey)
+        defaults.set(preferences.prompt, forKey: Self.promptKey)
         for provider in AdviceProviderID.allCases {
             defaults.set(preferences.models[provider], forKey: Self.modelKey(provider))
         }

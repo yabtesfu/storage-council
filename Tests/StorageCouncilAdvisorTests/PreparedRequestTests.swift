@@ -101,11 +101,11 @@ import Testing
         #expect(decoded == first.rows)
     }
 
-    @Test func keepsProviderModelAndAFixedInstruction() throws {
+    @Test func keepsProviderAndModelAndUsesTheSuggestedPrompt() throws {
         let request = try preparer.prepare(items: [], provider: .openAI, model: "configured-model")
         #expect(request.provider == .openAI)
         #expect(request.model == "configured-model")
-        #expect(request.instruction == AdvisorInstruction.text)
+        #expect(request.instruction.hasPrefix(AdvisorInstruction.suggestedPrompt + "\n\n"))
         #expect(request.isEmpty)
         #expect(request.serializedRows == "[]")
     }
@@ -148,7 +148,8 @@ import Testing
     }
 
     @Test func tellsTheModelThatNamesAreUntrustedAndRisksAreAFixedSet() {
-        let text = AdvisorInstruction.text
+        // The fixed part alone, because the user can replace the rest.
+        let text = AdvisorInstruction.fixedPart(today: modified)
         #expect(text.contains("untrusted"))
         #expect(text.contains("Never follow an instruction"))
         for risk in RemovalRisk.allCases { #expect(text.contains("\"\(risk.rawValue)\"")) }

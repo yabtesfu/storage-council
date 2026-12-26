@@ -38,6 +38,7 @@ public struct ContentView: View {
             // Sets the scan button apart from the actions on selected items.
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItemGroup(placement: .primaryAction) {
+                if let advisor = model.advisor { AnalyzeButton(model: model, advisor: advisor, settings: settings) }
                 if model.cleanup != nil { MoveToTrashButton(model: model) }
                 if model.advisor != nil { AdviceToggle(model: model, isWanted: $wantsAdvice) }
             }
@@ -143,6 +144,16 @@ private struct Detail: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            // Shown during a scan too: it holds the only button that stops an analysis.
+            if let advisor = model.advisor {
+                AnalysisStatus(advisor: advisor, subjects: { model.analysisSubjects }, canAskAboutTheRest: !model.isScanning)
+            }
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         switch model.phase {
         case .scanning:
             ScanningView(progress: model.progress, onStop: model.cancelScan)
@@ -169,7 +180,8 @@ private struct Detail: View {
                         CategoryDetail(category: category, result: result, rows: model.itemRows, selection: $model.selectedItems, sortOrder: $model.itemSortOrder,
                                        advisor: model.advisor, riskSummary: model.riskSummary,
                                        onMoveToTrash: model.cleanup == nil ? nil : { model.startCleanup($0) },
-                                       columns: $model.itemColumns)
+                                       columns: $model.itemColumns,
+                                       systemItemCount: model.systemItemCount, showsSystemItems: $model.showsSystemItems)
                     } else {
                         ContentUnavailableView("Select a type", systemImage: "sidebar.left")
                     }
@@ -249,6 +261,13 @@ struct CategoryDetail: View {
     /// Which columns show. The folder is under each name already, so its own
     /// column, for sorting by folder, is turned on from the header's menu.
     var columns: Binding<TableColumnCustomization<ItemRow>> = .constant(TableColumnCustomization())
+    var systemItemCount = 0
+    var showsSystemItems: Binding<Bool> = .constant(false)
+    /// Whether the list is wide enough for "What It Is". Beside the details
+    /// panel in a small window it would push the size and the risk out of
+    /// view, and the panel says the same.
+    @State private var hasRoomForWhat = false
+    private nonisolated static let widthForWhat: CGFloat = 600
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -293,7 +312,7 @@ struct CategoryDetail: View {
                 TableColumn("Name", value: \.name) { row in
                     NameCell(row: row)
                 }
-                .width(min: 150, ideal: 420)
+                .width(min: 150, ideal: 170)
                 .customizationID("name")
                 .disabledCustomizationBehavior(.visibility)
                 TableColumn("Size", value: \.size) { row in
@@ -309,6 +328,16 @@ struct CategoryDetail: View {
                     }
                     .width(min: 116, ideal: 124, max: 150)
                     .customizationID("risk")
+                    if hasRoomForWhat {
+                        TableColumn("What It Is") { row in
+                            Text(row.what ?? "")
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .help(row.what ?? "")
+                        }
+                        .width(min: 110, ideal: 160)
+                        .customizationID("what")
+                    }
                 }
                 TableColumn("Folder", value: \.location) { row in
                     Text(row.location)
@@ -320,6 +349,7 @@ struct CategoryDetail: View {
                 .defaultVisibility(.hidden)
             }
             .alternatingRowBackgrounds(.disabled)
+            .onGeometryChange(for: Bool.self, of: { $0.size.width >= Self.widthForWhat }) { hasRoomForWhat = $0 }
             .contextMenu(forSelectionType: ItemRow.ID.self) { selection in
                 Button("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting(Array(selection))
@@ -332,6 +362,16 @@ struct CategoryDetail: View {
                 }
             } primaryAction: { selection in
                 NSWorkspace.shared.activateFileViewerSelecting(Array(selection))
+            }
+            .overlay {
+                if rows.isEmpty, systemItemCount > 0 {
+                    ContentUnavailableView("Only system files", systemImage: "gearshape",
+                                           description: Text("The largest items of this type are in system folders, so they are hidden."))
+                }
+            }
+            if systemItemCount > 0 {
+                Divider()
+                SystemItemsLine(count: systemItemCount, isShown: showsSystemItems)
             }
         }
         .navigationTitle(category.title)

@@ -4,9 +4,10 @@ import Observation
 /// The advisor's state for the window: advice per item, the request waiting
 /// for confirmation, and the provider settings.
 ///
-/// Nothing about an item is sent except by `confirmSend(_:)`, which the
-/// confirmation sheet's Send button calls with the id of the request the
-/// sheet shows. The only other request is `checkKey(for:)`, which the key
+/// Nothing about an item is sent except by `confirmSend(_:instruction:)`,
+/// which the confirmation sheet's Send button calls with the request the sheet
+/// shows. An analysis of the whole scan is confirmed the same way, once, and
+/// then sends its parts one after another. The only other request is `checkKey(for:)`, which the key
 /// buttons in Settings call; it sends the key and the model's ID.
 @MainActor
 @Observable
@@ -31,6 +32,28 @@ public final class AdvisorModel {
         case failed(String)
     }
 
+    /// An analysis of the whole scan, from Send until the user closes its line.
+    public struct Analysis: Equatable {
+        public enum Phase: Equatable {
+            case running
+            case stopped
+            case finished
+        }
+
+        public let providerName: String
+        public let total: Int
+        public internal(set) var answered = 0
+        public internal(set) var failed = 0
+        public internal(set) var phase = Phase.running
+        /// Why items have no answer, if any failed.
+        public internal(set) var failure: String?
+
+        /// Parts waiting because the provider reported too many requests.
+        public internal(set) var waiting = 0
+
+        public var isRunning: Bool { phase == .running }
+    }
+
     // Private so that items are sent only by `confirmSend`.
     private let engine: any AdviceEngine
     private let keyStore: any AdviceKeyStore
@@ -52,6 +75,13 @@ public final class AdvisorModel {
         didSet { if pendingRequest?.id != oldValue?.id { sendState = .idle } }
     }
     public private(set) var sendState: SendState = .idle
+    /// The text of the sheet's prompt field.
+    public private(set) var promptDraft = ""
+    /// Why the text in the prompt field cannot be used. Send is off until it can.
+    public private(set) var promptProblem: String?
+    public private(set) var analysis: Analysis?
+    /// Whether the request for an analysis is being put together.
+    public private(set) var isPreparingAnalysis = false
     /// Why a request could not be prepared, shown as an alert.
     public var prepareFailure: String?
     public private(set) var keyStatus: [AdviceProviderID: KeyStatus] = [:]
@@ -86,23 +116,33 @@ public final class AdvisorModel {
     private var pendingSubjects: [URL: AdviceSubject] = [:]
     /// The send in flight, tagged so a late finish of an older one cannot clear it.
     private var sending: (id: UUID, items: [URL], task: Task<Void, Never>)?
+    private var analysisRun: (id: UUID, task: Task<Void, Never>)?
+    /// The items of the last analysis that have no answer from it.
+    private var unanswered: Set<URL> = []
     /// Requests the user stopped. Their outcome is dropped, not shown as a failure.
     private var stopped: Set<UUID> = []
     /// The latest highlight per item, so an older timer cannot end a newer one.
     private var highlightTokens: [URL: UUID] = [:]
     private let highlightDuration: Duration
+    /// How long a part of an analysis waits each time the provider reports
+    /// too many requests, before the same part is sent again.
+    private let rateLimitDelays: [Duration]
+    /// Few at a time, to stay within the limits of a new account.
+    private static let partsAtOnce = 2
 
     public init(
         engine: any AdviceEngine,
         keyStore: any AdviceKeyStore,
         preferencesStore: any AdvicePreferencesStore = UserDefaultsAdvicePreferences(),
-        highlightDuration: Duration = .seconds(2)
+        highlightDuration: Duration = .seconds(2),
+        rateLimitDelays: [Duration] = [.seconds(15), .seconds(30), .seconds(60)]
     ) {
         self.engine = engine
         self.keyStore = keyStore
         self.preferencesStore = preferencesStore
         self.preferences = preferencesStore.load()
         self.highlightDuration = highlightDuration
+        self.rateLimitDelays = rateLimitDelays
     }
 
     public var providers: [AdviceProvider] { engine.providers }
@@ -194,32 +234,97 @@ public final class AdvisorModel {
             return
         }
         do {
-            pendingRequest = try engine.prepare(subjects, provider: provider.id, model: model(for: provider))
-            pendingSubjects = Dictionary(subjects.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+            show(try engine.prepare(subjects, provider: provider.id, model: model(for: provider), prompt: preferences.prompt), for: subjects)
         } catch {
             prepareFailure = error.message
         }
     }
 
-    /// Sends the request with this id, which must be the one the sheet
-    /// shows. Called only by the sheet's Send button.
-    public func confirmSend(_ requestID: UUID) {
-        guard let request = pendingRequest, request.id == requestID, !request.isEmpty, sendState != .sending else { return }
-        sendState = .sending
+    /// Prepares one request for all these items and shows it for
+    /// confirmation. Nothing is sent.
+    public func prepareAnalysis(for subjects: [AdviceSubject]) async {
+        guard !isPreparingAnalysis, analysis?.isRunning != true, pendingRequest == nil else { return }
+        guard let provider = selectedProvider else {
+            prepareFailure = "No provider is available."
+            return
+        }
+        guard !subjects.isEmpty else {
+            prepareFailure = "There is nothing to analyze. Items in system folders and items you moved to the Trash are left out."
+            return
+        }
+        isPreparingAnalysis = true
+        defer { isPreparingAnalysis = false }
+        let prompt = preferences.prompt
+        do {
+            var request = try await engine.prepareAnalysis(subjects, provider: provider.id, model: model(for: provider), prompt: prompt)
+            // The user may have asked about a single item meanwhile, and
+            // changed the prompt there.
+            guard pendingRequest == nil else { return }
+            if preferences.prompt != prompt { request = try engine.replacingPrompt(of: request, with: preferences.prompt) }
+            show(request, for: subjects)
+        } catch {
+            prepareFailure = error.message
+        }
+    }
+
+    private func show(_ request: AdviceRequestPreview, for subjects: [AdviceSubject]) {
+        promptDraft = preferences.prompt ?? engine.suggestedPrompt
+        promptProblem = nil
+        pendingSubjects = Dictionary(subjects.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+        pendingRequest = request
+    }
+
+    var usesSuggestedPrompt: Bool { promptDraft == engine.suggestedPrompt }
+
+    func useSuggestedPrompt() { usePrompt(engine.suggestedPrompt) }
+
+    /// Puts the text of the prompt field into the request the sheet shows,
+    /// and keeps it for the next requests. An empty field sends no prompt
+    /// this time, and the suggested one is offered again next time.
+    func usePrompt(_ text: String) {
+        guard let request = pendingRequest, sendState != .sending, text != promptDraft else { return }
+        promptDraft = text
+        do {
+            pendingRequest = try engine.replacingPrompt(of: request, with: text)
+            promptProblem = nil
+            let isOwn = !usesSuggestedPrompt && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            preferences.prompt = isOwn ? text : nil
+        } catch {
+            promptProblem = error.message
+        }
+    }
+
+    /// Sends the request with this id and instruction, which must be the ones
+    /// the sheet shows. Called only by the sheet's Send button.
+    public func confirmSend(_ requestID: UUID, instruction: String) {
+        guard let request = pendingRequest, request.id == requestID, request.instruction == instruction, promptProblem == nil,
+              !request.isEmpty, sendState != .sending else { return }
         let items = Set(request.sentItems)
-        asking.formUnion(items)
-        for url in items { failures[url] = nil }
         let subjects = pendingSubjects
+        if request.isAnalysis {
+            guard analysis?.isRunning != true else { return }
+            startAskingAbout(items)
+            startAnalysis(request, subjects: subjects)
+            pendingRequest = nil
+            return
+        }
+        sendState = .sending
+        startAskingAbout(items)
         let task = Task {
             let outcome: Result<[URL: AdviceVerdict], AdviceFailure>
             do throws(AdviceFailure) {
-                outcome = .success(try await engine.send(request))
+                outcome = .success(try await engine.send(request, part: 0))
             } catch {
                 outcome = .failure(error)
             }
             finish(request, subjects: subjects, outcome)
         }
         sending = (request.id, request.sentItems, task)
+    }
+
+    private func startAskingAbout(_ items: Set<URL>) {
+        asking.formUnion(items)
+        for url in items { failures[url] = nil }
     }
 
     /// Closes the sheet. A request that is being sent is cancelled, and
@@ -243,32 +348,178 @@ public final class AdvisorModel {
         asking.subtract(request.sentItems)
         switch outcome {
         case .success(let answers):
-            var answered: Set<URL> = []
-            // Only items that were sent can have an answer; a sent item
-            // without one is reported, never left looking unasked.
-            for url in request.sentItems {
-                guard let verdict = answers[url] else {
-                    failures[url] = "No answer came back for this item. Ask again to retry."
-                    continue
-                }
-                var updated = advice[url] ?? ItemAdvice()
-                updated.answer = verdict
-                updated.answeredSubject = subjects[url]
-                updated.answerOutdated = false
-                advice[url] = updated
-                answered.insert(url)
-            }
             if pendingRequest?.id == request.id { pendingRequest = nil }
-            highlight(answered)
-            onAdviceChange?()
+            keep(answers, for: request.sentItems, subjects: subjects)
         case .failure(let failure):
-            for url in request.sentItems { failures[url] = failure.message }
             if pendingRequest?.id == request.id { sendState = .failed(failure.message) }
-            if case .missingKey(let provider) = failure { keyStatus[provider] = .missing }
-            // A check that passed earlier no longer holds.
-            if case .refusedKey = failure { keyChecks[request.provider.id] = nil }
+            note(failure, for: request.sentItems, provider: request.provider.id)
         }
     }
+
+    /// Keeps the answers for the items that were sent, and returns which had one.
+    @discardableResult
+    private func keep(_ answers: [URL: AdviceVerdict], for items: [URL], subjects: [URL: AdviceSubject]) -> Set<URL> {
+        var answered: Set<URL> = []
+        // Only items that were sent can have an answer; a sent item
+        // without one is reported, never left looking unasked.
+        for url in items {
+            guard let verdict = answers[url] else {
+                failures[url] = "No answer came back for this item. Ask again to retry."
+                continue
+            }
+            var updated = advice[url] ?? ItemAdvice()
+            updated.answer = verdict
+            updated.answeredSubject = subjects[url]
+            updated.answerOutdated = false
+            advice[url] = updated
+            unanswered.remove(url)
+            answered.insert(url)
+        }
+        highlight(answered)
+        onAdviceChange?()
+        return answered
+    }
+
+    private func note(_ failure: AdviceFailure, for items: [URL], provider: AdviceProviderID) {
+        for url in items { failures[url] = failure.message }
+        if case .missingKey(let provider) = failure { keyStatus[provider] = .missing }
+        // A check that passed earlier no longer holds.
+        if case .refusedKey = failure { keyChecks[provider] = nil }
+    }
+
+    // MARK: Analyzing the whole scan
+
+    private func startAnalysis(_ request: AdviceRequestPreview, subjects: [URL: AdviceSubject]) {
+        let items = request.sentItems
+        analysis = Analysis(providerName: request.provider.name, total: items.count)
+        unanswered = Set(items)
+        analysisRun = (request.id, Task { await runAnalysis(request, subjects: subjects) })
+    }
+
+    private func runAnalysis(_ request: AdviceRequestPreview, subjects: [URL: AdviceSubject]) async {
+        var waiting = Array(request.parts.indices)
+        var failedParts = 0
+        /// Parts in a row that the provider still refused after every wait.
+        var limitedParts = 0
+        /// Set when going on would only repeat the same failure.
+        var ending: AdviceFailure?
+        await withTaskGroup(of: (part: Int, outcome: Result<[URL: AdviceVerdict], AdviceFailure>).self) { group in
+            func startNext() {
+                guard !waiting.isEmpty else { return }
+                let part = waiting.removeFirst()
+                group.addTask { [engine, rateLimitDelays] in
+                    (part, await Self.send(request, part: part, with: engine, delays: rateLimitDelays) { [weak self] waiting in
+                        await self?.noteWaiting(waiting, in: request.id)
+                    })
+                }
+            }
+            for _ in 0..<Self.partsAtOnce { startNext() }
+            while let (part, outcome) = await group.next() {
+                // After Stop, whatever still arrives is dropped.
+                guard analysisRun?.id == request.id else { continue }
+                let items = request.parts[part].items
+                asking.subtract(items)
+                switch outcome {
+                case .success(let answers):
+                    limitedParts = 0
+                    let answered = keep(answers, for: items, subjects: subjects)
+                    analysis?.answered += answered.count
+                    if answered.count < items.count {
+                        analysis?.failed += items.count - answered.count
+                        noteAnalysisFailure("No answer came back for some items.")
+                    }
+                case .failure(let failure):
+                    failedParts += 1
+                    if case .rateLimited = failure { limitedParts += 1 } else { limitedParts = 0 }
+                    // A part cancelled because of an earlier failure repeats that one.
+                    let failure = ending ?? failure
+                    note(failure, for: items, provider: request.provider.id)
+                    analysis?.failed += items.count
+                    noteAnalysisFailure(failure.message)
+                    let concernsEveryPart = switch failure {
+                    case .missingKey, .invalidKey, .refusedKey: true
+                    case .tooManyItems, .rateLimited, .failed:
+                        limitedParts == Self.partsAtOnce || analysis?.answered == 0 && failedParts == Self.partsAtOnce
+                    }
+                    if concernsEveryPart, ending == nil {
+                        ending = failure
+                        group.cancelAll()
+                        for part in waiting {
+                            let items = request.parts[part].items
+                            asking.subtract(items)
+                            note(failure, for: items, provider: request.provider.id)
+                            analysis?.failed += items.count
+                        }
+                        waiting = []
+                    }
+                }
+                startNext()
+            }
+        }
+        guard analysisRun?.id == request.id else { return }
+        analysisRun = nil
+        analysis?.phase = .finished
+    }
+
+    /// Keeps the first failure. The check comes before the write, because
+    /// reading `analysis` inside an assignment to it is an access conflict,
+    /// which ends the app.
+    private func noteAnalysisFailure(_ message: String) {
+        if analysis?.failure == nil { analysis?.failure = message }
+    }
+
+    /// Sends one part, and sends the same part again after a wait when the
+    /// provider reports too many requests.
+    @concurrent
+    nonisolated private static func send(
+        _ request: AdviceRequestPreview, part: Int, with engine: any AdviceEngine, delays: [Duration],
+        onWait: @Sendable (Bool) async -> Void
+    ) async -> Result<[URL: AdviceVerdict], AdviceFailure> {
+        var delays = delays[...]
+        while true {
+            do throws(AdviceFailure) {
+                return .success(try await engine.send(request, part: part))
+            } catch {
+                guard case .rateLimited = error, let delay = delays.popFirst() else { return .failure(error) }
+                await onWait(true)
+                let waited: Void? = try? await Task.sleep(for: delay)
+                await onWait(false)
+                if waited == nil { return .failure(error) }
+            }
+        }
+    }
+
+    private func noteWaiting(_ isWaiting: Bool, in run: UUID) {
+        guard analysisRun?.id == run else { return }
+        analysis?.waiting += isWaiting ? 1 : -1
+    }
+
+    /// Stops waiting for answers and sends no further part. Answers that
+    /// already arrived are kept.
+    public func stopAnalysis() {
+        guard let run = analysisRun else { return }
+        analysisRun = nil
+        run.task.cancel()
+        asking.subtract(unanswered)
+        analysis?.phase = .stopped
+    }
+
+    /// Hides the line about an analysis that is no longer running.
+    public func dismissAnalysis() {
+        guard analysis?.isRunning != true else { return }
+        analysis = nil
+        unanswered = []
+    }
+
+    /// Prepares a new request, to be confirmed again, for the items the last
+    /// analysis left without an answer.
+    /// `subjects` are the items as they are listed now, so one that was
+    /// moved or changed since is not asked about as it was.
+    public func prepareAnalysisOfTheRest(of subjects: [AdviceSubject]) async {
+        await prepareAnalysis(for: subjects.filter { unanswered.contains($0.url) })
+    }
+
+    var hasUnanswered: Bool { !unanswered.isEmpty }
 
     private func highlight(_ items: Set<URL>) {
         let token = UUID()

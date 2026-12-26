@@ -114,10 +114,13 @@ public struct AdvisorRule: Sendable, Equatable {
     public let recovery: Recovery
     public let owner: OwningApp?
     public let pattern: PathPattern
+    /// Set for a rule about a whole folder of personal files. For an item in a
+    /// Git project the project's rule replaces it, since it knows more.
+    public let yieldsToProject: Bool
 
     public init(
         id: String, title: String, risk: RemovalRisk, reason: String, recovery: Recovery,
-        owner: OwningApp? = nil, pattern: PathPattern
+        owner: OwningApp? = nil, pattern: PathPattern, yieldsToProject: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -126,5 +129,6 @@ public struct AdvisorRule: Sendable, Equatable {
         self.recovery = recovery
         self.owner = owner
         self.pattern = pattern
+        self.yieldsToProject = yieldsToProject
     }
 }

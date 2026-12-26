@@ -70,6 +70,36 @@ struct RuleEngineTests {
         Case(id: "uv.cache", risk: .low,
              matches: ["~/.cache/uv", "~/.cache/uv/wheels-v5"],
              lookAlikes: ["~/.cache/uvx-old", "~/.cache", "~/.cache/pip", "~/.cache/uv2"]),
+        // The levels below were approved by the user on 2026-12-26.
+        Case(id: "homebrew.other", risk: .high,
+             matches: ["/opt/homebrew/lib/x.dylib", "/opt/homebrew", "/opt/homebrew/Cellar/wget"],
+             lookAlikes: ["/opt/homebrewed/x", "/opt/other", "~/opt/homebrew/x"]),
+        Case(id: "library.mail", risk: .high,
+             matches: ["~/Library/Mail", "~/Library/Mail/V10/x"], lookAlikes: ["~/Library/MailBackup", "~/Mail", "/Library/Mail"]),
+        Case(id: "library.messages", risk: .high,
+             matches: ["~/Library/Messages", "~/Library/Messages/chat.db"], lookAlikes: ["~/Library/Messages2", "~/Messages/x"]),
+        Case(id: "library.keychains", risk: .high,
+             matches: ["~/Library/Keychains", "~/Library/Keychains/login.keychain-db"], lookAlikes: ["~/Library/Keychain", "/Library/Keychains/x"]),
+        Case(id: "library.app-support", risk: .high,
+             matches: ["~/Library/Application Support", "~/Library/Application Support/Code/x"],
+             lookAlikes: ["/Library/Application Support/x", "~/Library/Application Scripts/x", "~/Application Support/x"]),
+        Case(id: "library.containers", risk: .high,
+             matches: ["~/Library/Containers", "~/Library/Containers/com.example/Data"],
+             lookAlikes: ["~/Library/Daemon Containers/x", "~/Library/ContainersOld/x", "~/Containers/x"]),
+        Case(id: "library.group-containers", risk: .high,
+             matches: ["~/Library/Group Containers", "~/Library/Group Containers/g/x"], lookAlikes: ["~/Library/GroupContainersAlias/x"]),
+        Case(id: "home.documents", risk: .high,
+             matches: ["~/Documents", "~/Documents/a/b.pdf"], lookAlikes: ["~/Documents Old/x", "~/Files/Documents/x", "/Users/Shared/Documents/x"]),
+        Case(id: "home.desktop", risk: .high, matches: ["~/Desktop", "~/Desktop/a"], lookAlikes: ["~/Desktops/a"]),
+        Case(id: "home.pictures", risk: .high, matches: ["~/Pictures", "~/Pictures/a"], lookAlikes: ["~/Picture/a"]),
+        Case(id: "home.movies", risk: .high, matches: ["~/Movies", "~/Movies/a"], lookAlikes: ["~/Movie/a"]),
+        Case(id: "home.music", risk: .high, matches: ["~/Music", "~/Music/a"], lookAlikes: ["~/Musical/a"]),
+        Case(id: "home.downloads", risk: .medium, matches: ["~/Downloads", "~/Downloads/a.dmg"], lookAlikes: ["~/Download/a"]),
+        Case(id: "apps.installed", risk: .medium,
+             matches: ["/Applications/Docker.app", "/Applications/Docker.app/Contents/x"], lookAlikes: ["/Applications", "/Apps/x", "/System/Applications/Mail.app"]),
+        Case(id: "apps.installed-for-user", risk: .medium, matches: ["~/Applications/Tool.app"], lookAlikes: ["~/Applications", "~/Apps/Tool.app"]),
+        Case(id: "library.logs", risk: .low,
+             matches: ["~/Library/Logs", "~/Library/Logs/app/x.log"], lookAlikes: ["~/Library/Logsx", "/Library/Logs/x", "~/Logs/x"]),
     ]
 
     func expand(_ path: String) -> String {
@@ -147,7 +177,7 @@ struct RuleEngineTests {
 
     @Test("an item no rule covers gets no advice")
     func noMatch() {
-        #expect(advice(homePath + "/Documents/Taxes/2025.pdf") == nil)
+        #expect(advice(homePath + "/Unknown/2025.pdf") == nil)
     }
 
     // MARK: Pattern semantics

@@ -79,6 +79,9 @@ private struct SingleItemAdvice: View {
             }
 
             if let builtIn = advice.builtIn {
+                if let project = builtIn.project {
+                    ProjectSection(project: project)
+                }
                 BuiltInSection(advice: builtIn)
             }
             if let answer = advice.answer {
@@ -97,6 +100,38 @@ private struct SingleItemAdvice: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: advice)
+    }
+}
+
+/// What the Mac's own files say about the project the item belongs to.
+private struct ProjectSection: View {
+    let project: AdviceProject
+
+    var body: some View {
+        AdviceSection(title: project.isActive() ? "Part of a project you used recently" : "Part of a project") {
+            FactLine(name: "Project", value: project.name)
+            FactLine(name: "GitHub", value: gitHub)
+            if let date = project.lastActivity {
+                FactLine(name: "Last Git activity", value: date.formatted(date: .long, time: .omitted))
+            }
+            FactLine(name: "Commits only on this Mac", value: unpushed)
+        }
+    }
+
+    private var gitHub: String {
+        switch project.isOnGitHub {
+        case true?: "Connected to GitHub"
+        case false?: "Not connected to GitHub"
+        case nil: "Could not be checked"
+        }
+    }
+
+    private var unpushed: String {
+        switch project.mayHaveUnpushedCommits {
+        case true?: "Some may not be pushed yet"
+        case false?: "None found"
+        case nil: "Could not be checked"
+        }
     }
 }
 
@@ -135,6 +170,11 @@ private struct AnswerSection: View {
                 if let asked = outdatedSubject {
                     Label("Asked before the item changed, when it was \(asked.isFolder ? "a folder" : "a file") of \(formatted(asked.sizeBytes)). \(stillRaisesRisk ? "Its higher risk is still shown." : "Its risk is not used.") Ask again for a current answer.", systemImage: "clock.arrow.circlepath")
                         .noteStyle()
+                }
+                if let what = verdict.what {
+                    Text(what)
+                        .fontWeight(.medium)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 // The provider's own words, marked as such.
                 Text("“\(verdict.reason)”")
