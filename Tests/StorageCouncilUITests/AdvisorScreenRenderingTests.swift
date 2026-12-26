@@ -142,13 +142,21 @@ struct AdvisorScreenRenderingTests {
     }
 
     @Test func settings() async throws {
-        try renderPNG(settings(await settingsAdvisor()), size: CGSize(width: 540, height: 480), to: output, as: "settings")
+        try renderPNG(settings(await settingsAdvisor()), size: CGSize(width: 540, height: 540), to: output, as: "settings")
     }
 
     @Test func settingsWithChosenAndTypedModels() async throws {
         let model = await settingsAdvisor()
         model.preferences.models = [.anthropic: "claude-fable-5-2", .openAI: "a-model-the-list-does-not-know"]
-        try renderPNG(settings(model), size: CGSize(width: 540, height: 480), to: output, as: "settings-models")
+        try renderPNG(settings(model), size: CGSize(width: 540, height: 540), to: output, as: "settings-models")
+    }
+
+    /// The tallest the pane gets without an error: no key yet and a typed model.
+    @Test func settingsWithKeyBoxAndTypedModel() async throws {
+        let model = await settingsAdvisor()
+        model.preferences.provider = .openAI
+        model.preferences.models = [.openAI: "a-model-the-list-does-not-know"]
+        try renderPNG(settings(model), size: CGSize(width: 540, height: 540), to: output, as: "settings-tallest")
     }
 
     private func settings(_ advisor: AdvisorModel) -> some View {

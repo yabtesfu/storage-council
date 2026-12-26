@@ -13,7 +13,7 @@ struct AdvisorSettingsView: View {
                     }
                 }
             } footer: {
-                Text("Built-in rules work without a network. The provider is asked only when you press Ask, and only after you confirm exactly what is sent.")
+                Text("Built-in rules work without a network. After you press Ask, you confirm exactly what is sent to the provider. File contents are never sent.")
                     .foregroundStyle(.secondary)
             }
             // Only the provider in use, to keep the pane to one key and one
@@ -31,15 +31,6 @@ struct AdvisorSettingsView: View {
 private struct ProviderSection: View {
     @Bindable var advisor: AdvisorModel
     let provider: AdviceProvider
-    // Cleared as soon as the pasted key is handed over to be saved.
-    @State private var keyText = ""
-    @State private var saveFailure: String?
-    @State private var confirmsRemoval = false
-    @State private var isReplacing = false
-
-    private var status: AdvisorModel.KeyStatus { advisor.keyStatus[provider.id] ?? .unknown }
-
-    private var isChanging: Bool { advisor.changingKey.contains(provider.id) }
 
     private var choiceBinding: Binding<AdviceModelChoice> {
         Binding(
@@ -55,45 +46,7 @@ private struct ProviderSection: View {
 
     var body: some View {
         Section {
-            LabeledContent("API key") {
-                HStack(spacing: 10) {
-                    StatusLabel(status: status)
-                    if status == .saved, !isReplacing {
-                        Button("Replace…") { isReplacing = true }
-                            .disabled(isChanging)
-                        Button("Remove…") { confirmsRemoval = true }
-                            .disabled(isChanging)
-                            .accessibilityLabel("Remove the \(provider.name) API key")
-                            .confirmationDialog("Remove the \(provider.name) API key from this Mac?", isPresented: $confirmsRemoval) {
-                                Button("Remove Key", role: .destructive) { Task { await advisor.deleteKey(for: provider.id) } }
-                            } message: {
-                                Text("Storage Council can no longer ask \(provider.name) until you add a key again. The key itself stays valid with \(provider.name).")
-                            }
-                    }
-                }
-            }
-            // The field appears only when there is a key to enter.
-            if status != .saved || isReplacing {
-                HStack {
-                    SecureField("New key", text: $keyText, prompt: Text("Paste the key here"))
-                        .textContentType(.password)
-                        .accessibilityLabel("\(provider.name) API key")
-                        .onSubmit(save)
-                    if isReplacing {
-                        Button("Cancel") {
-                            keyText = ""
-                            isReplacing = false
-                        }
-                    }
-                    Button("Save Key", action: save)
-                        .disabled(keyText.isEmpty || isChanging)
-                }
-            }
-            if let saveFailure {
-                Label(saveFailure, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
-                    .font(.callout)
-            }
+            ProviderKeyRows(advisor: advisor, provider: provider)
             Picker("Model", selection: choiceBinding) {
                 let models = AdviceModelList.models(for: provider)
                 Section("Current models") { ModelRows(options: models.current) }
@@ -110,20 +63,8 @@ private struct ProviderSection: View {
         } header: {
             Text(provider.name)
         } footer: {
-            Text("The key stays in your Mac's Keychain, is never shown again, and is sent only to \(provider.name) with requests you confirm.\n\nPrices are in US dollars per million tokens, for input and output. Checked on \(AdviceModelList.checked); they may have changed.")
+            Text("The key stays in your Mac's Keychain and goes only to \(provider.name): with requests you confirm, and when you save or check it. A check is free and sends only the key, the model's name, this app's name and technical settings. It does not show whether you have credit.\nPrices are in US dollars per million tokens, as of \(AdviceModelList.checked).")
                 .foregroundStyle(.secondary)
-        }
-    }
-
-    private func save() {
-        guard !keyText.isEmpty, !isChanging else { return }
-        let text = keyText
-        keyText = ""
-        saveFailure = nil
-        Task {
-            saveFailure = await advisor.saveKey(text, for: provider.id)
-            // After a failure the field stays, ready for another try.
-            if saveFailure == nil { isReplacing = false }
         }
     }
 }
@@ -134,23 +75,6 @@ private struct ModelRows: View {
     var body: some View {
         ForEach(options) { option in
             Text(option.title).tag(AdviceModelChoice.listed(option.id))
-        }
-    }
-}
-
-private struct StatusLabel: View {
-    let status: AdvisorModel.KeyStatus
-
-    var body: some View {
-        switch status {
-        case .unknown:
-            ProgressView().controlSize(.small).accessibilityLabel("Checking for a saved key")
-        case .saved:
-            Label("Saved", systemImage: "checkmark").foregroundStyle(.secondary)
-        case .missing:
-            Label("Not added", systemImage: "key").foregroundStyle(.secondary)
-        case .failed(let message):
-            Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
         }
     }
 }

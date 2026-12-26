@@ -53,8 +53,9 @@ struct SettingsView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        // One size for every pane, so switching never resizes the sheet.
-        .frame(width: 540, height: 480)
+        // One size for every pane, so switching never resizes the sheet. Tall
+        // enough for the advisor with its key box and model field both open.
+        .frame(width: 540, height: 540)
         .background(AllowsQuitting())
     }
 }

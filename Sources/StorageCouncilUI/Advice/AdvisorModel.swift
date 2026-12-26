@@ -371,7 +371,8 @@ public final class AdvisorModel {
     }
 
     /// Asks the provider whether the saved key works with the chosen model.
-    /// Called only when the user presses a button that says it checks the key.
+    /// Called only when the user presses a button that says it checks the key,
+    /// or Return in the key box, which does the same as Save and Check.
     /// It replaces a running check about another model.
     func checkKey(for provider: AdviceProvider) async {
         guard !isCheckingKey(for: provider), !changingKey.contains(provider.id) else { return }

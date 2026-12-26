@@ -46,7 +46,7 @@ struct ProviderKeyRows: View {
             HStack {
                 Button("Check Key") { Task { await advisor.checkKey(for: provider) } }
                     .disabled(isChecking || isChanging)
-                    .help("Asks \(provider.id.company) whether the key works with \(modelName). Free. Sends only the key and the model's name, and does not show whether the account has credit.")
+                    .help("Asks \(provider.id.company) whether the key works with \(modelName). Free. Sends only the key, the model's name, this app's name and technical settings, and does not show whether the account has credit.")
                     .accessibilityLabel("Check the \(provider.name) API key")
                 Spacer()
                 Button("Replace Key…") { isReplacing = true }
@@ -115,7 +115,7 @@ struct ProviderKeyRows: View {
                 Button("Save and Check", action: save)
                     .disabled(keyText.isEmpty || isChanging)
                     .accessibilityLabel("Save and check the \(provider.name) API key")
-                    .help("Stores the key in your Mac's Keychain, then asks \(provider.id.company) whether it works. The check sends only the key and the model's name.")
+                    .help("Stores the key in your Mac's Keychain, then asks \(provider.id.company) whether it works. The check sends only the key, the model's name, this app's name and technical settings.")
             }
         }
     }
